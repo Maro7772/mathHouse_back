@@ -1,18 +1,132 @@
 // Admin → Students → Content & attendance → Attendance sheet.
 // Lists every lesson a student owns (bought or unlocked) and lets the admin mark each one
-// Attended / Absent, like a score sheet. Session attendance for the same lessons is shown alongside.
+// Attended / Absent, like a score sheet. Session attendance for the same lessons is shown alongside,
+// with the student's scores: each lesson's H.W quizzes, their exams and their extra homework.
 import { Request, Response } from "express";
 import { randomUUID } from "crypto";
-import { and, eq, inArray, or } from "drizzle-orm";
+import { and, asc, eq, inArray, or } from "drizzle-orm";
 import { db } from "../../models/connection";
 import {
     Student, lessons, chapters, courses, enrolledItems,
     sessions, sessionLessons, sessionAttendance, studentLessonAttendance,
+    quizzes, quizAttempts, Exams, examAttempts, extraHomework, extraHomeworkStudents,
 } from "../../models/schema";
 import { SuccessResponse } from "../../utils/response";
 import { BadRequest, NotFound } from "../../Errors";
+import { cairoNow } from "../../utils/cairoTime";
+import { ymd } from "../../utils/teacherSchedule";
 
 type Access = "active" | "expired";
+
+// A quiz / exam can be retaken. Like the other admin reports, the official result is the FIRST
+// finished attempt; how many tries there were and the latest result come with it.
+type Attempt = { startedAt: any; endedAt: any; score: number | null; isPassed: boolean | null; status: string };
+const isFinished = (a: Attempt) => a.status === "completed" || a.status === "timed_out";
+const pctOf = (n: number | null | undefined, total: number) => (n == null || !total ? null : Math.round((n / total) * 1000) / 10);
+function resultOf(all: Attempt[], total: number) {
+    const mine = [...all].sort((x, y) => new Date(x.startedAt).getTime() - new Date(y.startedAt).getTime());
+    const done = mine.filter(isFinished);
+    const first = done[0];
+    const last = done.length > 1 ? done[done.length - 1] : null;
+    if (first) {
+        return {
+            status: "done" as const, score: first.score ?? 0, percent: pctOf(first.score ?? 0, total), isPassed: !!first.isPassed,
+            timedOut: first.status === "timed_out", date: first.endedAt ?? first.startedAt, attempts: done.length,
+            latestScore: last ? last.score ?? 0 : null, latestPercent: last ? pctOf(last.score ?? 0, total) : null,
+        };
+    }
+    return {
+        status: mine.length ? ("in_progress" as const) : ("not_started" as const), score: null, percent: null, isPassed: null,
+        timedOut: false, date: mine.length ? mine[mine.length - 1].startedAt : null, attempts: 0, latestScore: null, latestPercent: null,
+    };
+}
+const avg = (xs: (number | null)[]) => {
+    const v = xs.filter((x): x is number => x != null);
+    return v.length ? Math.round((v.reduce((a, b) => a + b, 0) / v.length) * 10) / 10 : null;
+};
+
+/** The student's lesson quizzes (H.W), exams and extra homework, with scores. */
+async function studentScores(studentId: string, lessonIds: string[]) {
+    // lesson quizzes: every active one, plus inactive ones the student already tried
+    const quizList = lessonIds.length
+        ? await db.select({
+            id: quizzes.id, title: quizzes.title, lessonId: quizzes.lessonId, isActive: quizzes.isActive,
+            totalScore: quizzes.totalScore, passScore: quizzes.passScore,
+        }).from(quizzes).where(inArray(quizzes.lessonId, lessonIds)).orderBy(asc(quizzes.quizOrder), asc(quizzes.title))
+        : [];
+    const quizAtt = quizList.length
+        ? await db.select({
+            quizId: quizAttempts.quizId, startedAt: quizAttempts.startedAt, endedAt: quizAttempts.endedAt,
+            score: quizAttempts.score, isPassed: quizAttempts.isPassed, status: quizAttempts.status,
+        }).from(quizAttempts)
+            .where(and(eq(quizAttempts.studentId, studentId), inArray(quizAttempts.quizId, quizList.map(q => q.id))))
+        : [];
+    const quizzesOf = new Map<string, any[]>();
+    for (const q of quizList) {
+        const tries = quizAtt.filter(a => a.quizId === q.id);
+        if (!q.isActive && tries.length === 0) continue;
+        const total = q.totalScore ?? 100;
+        if (!quizzesOf.has(q.lessonId!)) quizzesOf.set(q.lessonId!, []);
+        quizzesOf.get(q.lessonId!)!.push({ id: q.id, title: q.title, total, pass: q.passScore ?? 50, ...resultOf(tries, total) });
+    }
+
+    // exams the student started or finished (exams open per course / assignment, so only tried ones are listed)
+    const examAtt = await db.select({
+        examId: examAttempts.examId, startedAt: examAttempts.startedAt, endedAt: examAttempts.endedAt,
+        score: examAttempts.score, isPassed: examAttempts.isPassed, status: examAttempts.status,
+        title: Exams.title, totalScore: Exams.totalScore, passScore: Exams.passScore, courseId: Exams.courseId, courseName: courses.name,
+    }).from(examAttempts)
+        .innerJoin(Exams, eq(Exams.id, examAttempts.examId))
+        .leftJoin(courses, eq(courses.id, Exams.courseId))
+        .where(eq(examAttempts.studentId, studentId));
+    const exams = [...new Set(examAtt.map(a => a.examId))].map(id => {
+        const tries = examAtt.filter(a => a.examId === id);
+        const e = tries[0];
+        return {
+            id, title: e.title, courseId: e.courseId, courseName: e.courseName ?? "", total: e.totalScore, pass: e.passScore,
+            ...resultOf(tries, e.totalScore),
+        };
+    }).sort((a, b) => new Date(b.date ?? 0).getTime() - new Date(a.date ?? 0).getTime());
+
+    // extra homework (a PDF the student submits and admin grades)
+    const hwRows = await db.select({
+        id: extraHomeworkStudents.id, homeworkId: extraHomework.id, title: extraHomework.title, dueDate: extraHomework.dueDate,
+        status: extraHomeworkStudents.status, submittedAt: extraHomeworkStudents.submittedAt,
+        score: extraHomeworkStudents.score, feedback: extraHomeworkStudents.feedback, reviewedAt: extraHomeworkStudents.reviewedAt,
+    }).from(extraHomeworkStudents)
+        .innerJoin(extraHomework, eq(extraHomework.id, extraHomeworkStudents.homeworkId))
+        .where(eq(extraHomeworkStudents.studentId, studentId));
+    const now = Date.now();
+    const homework = hwRows.map(h => {
+        const submitted = h.status !== "assigned";
+        const due = h.dueDate ? new Date(h.dueDate).getTime() : null;
+        return {
+            ...h, score: h.score == null ? null : Number(h.score),
+            late: submitted && due != null && h.submittedAt != null && new Date(h.submittedAt).getTime() > due,
+            missed: !submitted && due != null && due < now,
+        };
+    }).sort((a, b) => new Date(b.dueDate ?? b.submittedAt ?? 0).getTime() - new Date(a.dueDate ?? a.submittedAt ?? 0).getTime());
+
+    const allQuizzes = [...quizzesOf.values()].flat();
+    const doneQuizzes = allQuizzes.filter(q => q.status === "done");
+    const doneExams = exams.filter(e => e.status === "done");
+    const scoreSummary = {
+        quizzes: {
+            total: allQuizzes.length, done: doneQuizzes.length, passed: doneQuizzes.filter(q => q.isPassed).length,
+            avgPercent: avg(doneQuizzes.map(q => q.percent)),
+        },
+        exams: {
+            taken: doneExams.length, inProgress: exams.length - doneExams.length,
+            passed: doneExams.filter(e => e.isPassed).length, avgPercent: avg(doneExams.map(e => e.percent)),
+        },
+        homework: {
+            assigned: homework.length, submitted: homework.filter(h => h.status !== "assigned").length,
+            graded: homework.filter(h => h.score != null).length, missed: homework.filter(h => h.missed).length,
+            avgScore: avg(homework.map(h => h.score)),
+        },
+    };
+    return { quizzesOf, exams, homework, scoreSummary };
+}
 
 /** Lesson id → how the student owns it (the best access wins: active beats expired). */
 async function ownedLessons(studentId: string) {
@@ -101,7 +215,8 @@ export const getLessonAttendance = async (req: Request, res: Response) => {
                 .where(and(eq(studentLessonAttendance.studentId, studentId), inArray(studentLessonAttendance.lessonId, lessonIds))),
             db.select({
                 lessonId: sessionLessons.lessonId, sessionId: sessions.id, name: sessions.name,
-                date: sessions.sessionDate, status: sessionAttendance.status,
+                date: sessions.sessionDate, startDate: sessions.startDate, endDate: sessions.endDate,
+                timeTo: sessions.timeTo, sessionStatus: sessions.status, status: sessionAttendance.status,
             })
                 .from(sessionAttendance)
                 .innerJoin(sessions, eq(sessions.id, sessionAttendance.sessionId))
@@ -110,12 +225,21 @@ export const getLessonAttendance = async (req: Request, res: Response) => {
         ])
         : [[], []];
 
+    const { quizzesOf, exams, homework, scoreSummary } = await studentScores(studentId, lessonIds);
     const markOf = new Map(marks.map(m => [m.lessonId, m]));
-    const sessionsOf = new Map<string, { id: string; name: string; date: any; status: string }[]>();
-    for (const s of sessionRows) {
+    const { stamp } = cairoNow();
+    const sessionsOf = new Map<string, { id: string; name: string; date: any; status: string; ended: boolean }[]>();
+    for (const s of sessionRows as any[]) {
+        if (s.sessionStatus === "cancelled") continue;
+        const day = ymd(s.date ?? s.endDate ?? s.startDate);
+        const ended = !!day && `${day} ${String(s.timeTo ?? "23:59:59").slice(0, 8)}` < stamp;
         if (!sessionsOf.has(s.lessonId)) sessionsOf.set(s.lessonId, []);
-        sessionsOf.get(s.lessonId)!.push({ id: s.sessionId, name: s.name, date: s.date, status: s.status });
+        sessionsOf.get(s.lessonId)!.push({ id: s.sessionId, name: s.name, date: s.date ?? s.startDate, status: s.status, ended });
     }
+    // What the live sessions say: attended one → "present"; only absences in sessions that already ended → "absent".
+    // (attendance rows start as "absent", so a session that hasn't happened yet says nothing)
+    const fromSessions = (list: { status: string; ended: boolean }[]) =>
+        list.some(s => s.status === "present") ? "present" : list.some(s => s.ended) ? "absent" : null;
 
     // group: course → chapter → lessons, in the course's own order
     const coursesOut: any[] = [];
@@ -127,13 +251,19 @@ export const getLessonAttendance = async (req: Request, res: Response) => {
         let ch = c.chapters.find((x: any) => x.id === l.chapterId);
         if (!ch) c.chapters.push(ch = { id: l.chapterId, name: l.chapterName, order: l.chapterOrder, lessons: [] });
         const m = markOf.get(l.id);
+        const lessonSessions = sessionsOf.get(l.id) ?? [];
+        const auto = fromSessions(lessonSessions);
         ch.lessons.push({
             id: l.id, name: l.name, order: l.order,
             access: access.get(l.id)?.access ?? "active",
             expiresAt: access.get(l.id)?.expiresAt ?? null,
-            status: m?.status ?? null,
+            // admin's own mark wins; otherwise the live session attendance marks the lesson
+            status: m?.status ?? auto,
+            source: m ? "manual" : auto ? "session" : null,
+            sessionStatus: auto,
             markedAt: m?.markedAt ?? null,
-            sessions: sessionsOf.get(l.id) ?? [],
+            sessions: lessonSessions,
+            quizzes: quizzesOf.get(l.id) ?? [], // the lesson's H.W quizzes with the student's result
         });
     }
 
@@ -145,8 +275,11 @@ export const getLessonAttendance = async (req: Request, res: Response) => {
             present: all.filter(l => l.status === "present").length,
             absent: all.filter(l => l.status === "absent").length,
             notMarked: all.filter(l => !l.status).length,
+            ...scoreSummary, // quizzes, exams, homework
         },
         courses: coursesOut,
+        exams,    // [{ id, title, courseId, courseName, total, pass, status, score, percent, isPassed, date, attempts, latestScore }]
+        homework, // extra homework: [{ id, title, dueDate, status, submittedAt, score, feedback, late, missed }]
         emptyEnrollments, // [{ type: "course" | "chapter", id, name }] enrolled, but no lessons added yet
     });
 };

@@ -679,8 +679,21 @@ export const joinSession = async (req: Request, res: Response) => {
                 eq(sessionAttendance.studentId, studentId),
             ));
 
+        // Every press of "Join" is recorded: first join time, latest join time, how many times (Cairo wall clock,
+        // like the session's own date and times).
+        const cairo = cairoNow();
+        const joinStamp = `${cairo.today} ${cairo.currentTime}`;
+        const recordJoin = () => tx.update(sessionAttendance)
+            .set({
+                joinedAt: sql`COALESCE(${sessionAttendance.joinedAt}, ${joinStamp})`,
+                lastJoinedAt: joinStamp,
+                joinCount: sql`${sessionAttendance.joinCount} + 1`,
+            })
+            .where(and(eq(sessionAttendance.sessionId, sessionId), eq(sessionAttendance.studentId, studentId)));
+
         // Already present → just return the link again (no window check, no deduction)
         if (existing && existing.status === "present") {
+            await recordJoin();
             return;
         }
 
@@ -711,6 +724,7 @@ export const joinSession = async (req: Request, res: Response) => {
         // A student with 0 balance can't join (allowUnpaid: false).
         const lessonIdsInSession = (await getLessonIdsBySession([sessionId], tx)).get(sessionId) || [];
         await markStudentPresent(tx, studentId, session, lessonIdsInSession, { allowUnpaid: false });
+        await recordJoin(); // the attendance row exists now
     });
 
     return SuccessResponse(res, { sessionLink: session.sessionLink });

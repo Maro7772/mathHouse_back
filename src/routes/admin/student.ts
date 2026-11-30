@@ -12,6 +12,7 @@ import { requirePermission } from "../../middlewares/requirePermission";
 import { getStudentNotes } from "../../controllers/admin/notes";
 import { getStudentsReport } from "../../controllers/admin/reportPages";
 import { getLessonAttendance, saveLessonAttendance } from "../../controllers/admin/lessonAttendance";
+import { getStudentLiveSessions, getStudentLiveBalance } from "../../controllers/admin/studentLiveSessions";
 import { giveFreeSessions, listFreeSessions } from "../../controllers/admin/freeSessions";
 
 const router = Router();
@@ -32,6 +33,8 @@ router.get("/:id/packages",        validate(idParamsSchema, "params"), requirePe
 router.get("/:id/free-sessions",  validate(idParamsSchema, "params"), requirePermission("students", "View"), catchAsync(listFreeSessions));
 router.post("/:id/free-sessions", validate(idParamsSchema, "params"), requirePermission("students", "Edit"), catchAsync(giveFreeSessions));
 router.get("/:id/lesson-attendance", validate(idParamsSchema, "params"), requirePermission("students", "View"), catchAsync(getLessonAttendance));
+router.get("/:id/live-sessions", validate(idParamsSchema, "params"), requirePermission("students", "View"), catchAsync(getStudentLiveSessions));
+router.get("/:id/live-balance", validate(idParamsSchema, "params"), requirePermission("students", "View"), catchAsync(getStudentLiveBalance));
 router.get("/:id/notes", validate(idParamsSchema, "params"), requirePermission("students", "View"),  catchAsync(getStudentNotes));
 
 // ── Create ────────────────────────────────────────────────────────────────

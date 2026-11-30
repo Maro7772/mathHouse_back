@@ -1,5 +1,5 @@
 // schema/sessions.ts
-import { mysqlTable, varchar, char, timestamp, mysqlEnum, date, time, int, text, uniqueIndex, index } from "drizzle-orm/mysql-core";
+import { mysqlTable, varchar, char, timestamp, datetime, mysqlEnum, date, time, int, text, uniqueIndex, index } from "drizzle-orm/mysql-core";
 import { sql } from "drizzle-orm";
 import { teachers } from "./teacher";
 import { Student } from "./Student";
@@ -95,6 +95,12 @@ export const sessionAttendance = mysqlTable("session_attendance", {
     studentId: char("student_id", { length: 36 }).notNull().references(() => Student.id, { onDelete: "cascade" }),
     status: mysqlEnum("status", ["present", "absent"]).notNull().default("absent"),
     attendedAt: timestamp("attended_at"),
+    // when the student pressed "Join" on the student site (first time / latest time / how many times), as Cairo
+    // wall-clock time "YYYY-MM-DD HH:MM:SS" — the same clock as the session's date and times, whatever the server's zone.
+    // Teacher or admin marking a student present doesn't set these.
+    joinedAt: datetime("joined_at", { mode: "string" }),
+    lastJoinedAt: datetime("last_joined_at", { mode: "string" }),
+    joinCount: int("join_count").notNull().default(0),
     createdAt: timestamp("created_at").defaultNow(),
 }, (table) => [
     uniqueIndex("session_student_unique").on(table.sessionId, table.studentId),
