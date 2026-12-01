@@ -6,6 +6,7 @@ import {
     getAllTeachers,
     updateTeacher,
     deleteTeacher,
+    getTeacherDeleteCheck,
     getCategorySelection
 } from "../../controllers/admin/teacher";
 import { catchAsync } from "../../utils/catchAsync";
@@ -22,6 +23,7 @@ router.post("/", requirePermission("teachers", "Add"), catchAsync(createTeacher)
 router.get("/:id", requirePermission("teachers", "View"), catchAsync(getTeacherById));
 router.get("/", requirePermission("teachers", "View"), catchAsync(getAllTeachers));
 router.put("/:id", requirePermission("teachers", "Edit"), catchAsync(updateTeacher));
+router.get("/:id/delete-check", requirePermission("teachers", "Delete"), catchAsync(getTeacherDeleteCheck));
 router.delete("/:id", requirePermission("teachers", "Delete"), catchAsync(deleteTeacher));
 
 export default router;

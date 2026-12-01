@@ -10,7 +10,7 @@ import {
 import { Student } from "../../models/schema/admin/Student";
 import { teachers } from "../../models/schema/admin/teacher";
 import { parents } from "../../models/schema/admin/parent";
-import { eq, like, or, desc, sql, inArray } from "drizzle-orm";
+import { eq, like, or, desc, sql, inArray, and } from "drizzle-orm";
 import { SuccessResponse } from "../../utils/response";
 import { BadRequest } from "../../Errors/BadRequest";
 import { NotFound } from "../../Errors";

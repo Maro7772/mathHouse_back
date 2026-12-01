@@ -13,8 +13,7 @@ import { and, eq, inArray, sql, SQL } from "drizzle-orm";
 import { db } from "../../models/connection";
 import {
     sessions, sessionUsers, sessionGroups, sessionLessons, teachers, lessons, courses, groups,
-    studentAvailabilityPlans, studentPlanSessions, Student,
-} from "../../models/schema";
+    studentAvailabilityPlans, studentPlanSessions, Student } from "../../models/schema";
 import { SuccessResponse } from "../../utils/response";
 import { BadRequest, NotFound } from "../../Errors";
 import { sendStudentNotification } from "../../utils/studentNotification";

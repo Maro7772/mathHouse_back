@@ -15,8 +15,7 @@ import {
     sessionLessons,
     sessionAttendance,
     Exams,
-    enrolledItems,
-} from "../../models/schema";
+    enrolledItems } from "../../models/schema";
 import { eq, like, or, and, inArray, sql, asc } from "drizzle-orm";
 import { alias } from "drizzle-orm/mysql-core";
 import { SuccessResponse } from "../../utils/response";

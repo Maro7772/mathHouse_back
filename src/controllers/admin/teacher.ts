@@ -1,7 +1,10 @@
 import { Request, Response } from "express";
 import { db } from "../../models/connection";
-import { category, courses, teachers, courseTeachers } from "../../models/schema";
-import { eq, and } from "drizzle-orm";
+import { category, courses, teachers, courseTeachers, lessons, chapters, sessions, questions, questionOptions, sessionPackageDeductions } from "../../models/schema";
+import { studentDiagnosticAnswers } from "../../models/schema/user/studentDiagnosticAnswers";
+import { eq, and, inArray, or } from "drizzle-orm";
+import { NotFound } from "../../Errors";
+import { refundSessionCharges } from "../../utils/sessionAttendance";
 import { SuccessResponse } from "../../utils/response";
 import { BadRequest } from "../../Errors/BadRequest";
 import { handleImageUpdate, validateAndSaveLogo, deleteImage } from "../../utils/handleImages";
@@ -210,18 +213,77 @@ export const updateTeacher = async (req: Request, res: Response) => {
     return SuccessResponse(res, { message: "Teacher updated successfully" }, 200);
 }
 
+// ── Delete teacher (and everything of theirs) ────────────────────────────────
+// Deleting a teacher removes, through the database's cascades: their lessons (with questions, answers,
+// options, lesson ideas, quizzes of their chapters, student attempts on them), chapters, live sessions (with
+// attendance, groups, ratings, PDFs, cancel requests), course links, availability, requests, contracts and
+// settlements. One link doesn't cascade — diagnostic exam answers point at questions and options with NO ACTION —
+// so those answers are removed first (that's the "foreign key constraint fails" error admin used to get).
+// Students charged for a session of this teacher that hasn't happened yet get the session back.
+
+/** How much a teacher delete removes. */
+async function teacherFootprint(id: string) {
+    const [lessonRows, chapterRows, sessionRows] = await Promise.all([
+        db.select({ id: lessons.id }).from(lessons).where(eq(lessons.teacherId, id)),
+        db.select({ id: chapters.id }).from(chapters).where(eq(chapters.teacherId, id)),
+        db.select({ id: sessions.id }).from(sessions).where(eq(sessions.teacherId, id)),
+    ]);
+    const lessonIds = lessonRows.map(l => l.id);
+    const questionRows = lessonIds.length
+        ? await db.select({ id: questions.id }).from(questions).where(inArray(questions.lessonId, lessonIds))
+        : [];
+    return { lessonIds, chapters: chapterRows.length, sessionIds: sessionRows.map(s => s.id), questionIds: questionRows.map(q => q.id) };
+}
+
+/** GET /api/admin/teacher/:id/delete-check → what deleting this teacher removes. */
+export const getTeacherDeleteCheck = async (req: Request, res: Response) => {
+    const { id } = req.params;
+    const [t] = await db.select({ id: teachers.id, name: teachers.name }).from(teachers).where(eq(teachers.id, id));
+    if (!t) throw new NotFound("Teacher not found");
+    const f = await teacherFootprint(id);
+    return SuccessResponse(res, {
+        teacher: t,
+        lessons: f.lessonIds.length,
+        questions: f.questionIds.length,
+        chapters: f.chapters,
+        sessions: f.sessionIds.length,
+    });
+};
+
+/** DELETE /api/admin/teacher/:id — delete the teacher and everything of theirs. */
 export const deleteTeacher = async (req: Request, res: Response) => {
     const { id } = req.params;
-    const existingTeacher = await db.select().from(teachers).where(eq(teachers.id, id));
-    if (existingTeacher.length === 0) {
-        throw new BadRequest("Teacher not found");
-    }
-    if (existingTeacher[0].avatar) {
-        await deleteImage(existingTeacher[0].avatar);
-    }
-    await db.delete(teachers).where(eq(teachers.id, id));
-    return SuccessResponse(res, { message: "Teacher deleted successfully" }, 200);
-}
+    const [existing] = await db.select().from(teachers).where(eq(teachers.id, id));
+    if (!existing) throw new BadRequest("Teacher not found");
+    const f = await teacherFootprint(id);
+
+    let refunded = 0;
+    await db.transaction(async (tx) => {
+        // students charged for a session that hasn't happened yet get it back (before the session rows go)
+        if (f.sessionIds.length) {
+            refunded = await refundSessionCharges(tx, f.sessionIds);
+            // remaining charge rows of these sessions (no foreign key, they'd be left behind)
+            await tx.delete(sessionPackageDeductions).where(inArray(sessionPackageDeductions.sessionId, f.sessionIds));
+        }
+        // the one link that blocks the cascade: diagnostic exam answers on this teacher's questions / their options
+        if (f.questionIds.length) {
+            const optionIds = (await tx.select({ id: questionOptions.id }).from(questionOptions)
+                .where(inArray(questionOptions.questionId, f.questionIds))).map(o => o.id);
+            await tx.delete(studentDiagnosticAnswers).where(optionIds.length
+                ? or(inArray(studentDiagnosticAnswers.questionId, f.questionIds), inArray(studentDiagnosticAnswers.studentAnswerId, optionIds))
+                : inArray(studentDiagnosticAnswers.questionId, f.questionIds));
+        }
+        await tx.delete(teachers).where(eq(teachers.id, id)); // the database cascades the rest
+    });
+    if (existing.avatar) await deleteImage(existing.avatar).catch(() => undefined);
+
+    return SuccessResponse(res, {
+        message: `${existing.name} deleted with ${f.lessonIds.length} lessons, ${f.chapters} chapters and ${f.sessionIds.length} sessions.`
+            + (refunded ? ` ${refunded} upcoming session charge${refunded === 1 ? " was" : "s were"} given back to students.` : ""),
+        deleted: { lessons: f.lessonIds.length, questions: f.questionIds.length, chapters: f.chapters, sessions: f.sessionIds.length },
+        refunded,
+    }, 200);
+};
 
 export const getCategorySelection = async (req: Request, res: Response) => {
     const allCategories = await db.select({
