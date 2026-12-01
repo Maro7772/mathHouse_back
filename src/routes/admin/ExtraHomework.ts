@@ -8,6 +8,7 @@ import {
     // assignStudentsToHomework,
     reviewStudentSubmission,
     getStudentExtraHomework,
+    getHomeworkLessonOptions,
 } from "../../controllers/admin/ExtraHomework";
 import { catchAsync } from "../../utils/catchAsync";
 import { validate } from "../../middlewares/validation";
@@ -23,6 +24,7 @@ const router = Router();
 
 // ── List & Detail ─────────────────────────────────────────────────
 router.get("/", requirePermission("extra_homework", "View"), catchAsync(getAllExtraHomework));
+router.get("/lesson-options", requirePermission("extra_homework", "View"), catchAsync(getHomeworkLessonOptions));
 router.get("/student/:id", requirePermission("extra_homework", "View"), catchAsync(getStudentExtraHomework));
 router.get("/:id", requirePermission("extra_homework", "View"), catchAsync(getExtraHomeworkById));
 

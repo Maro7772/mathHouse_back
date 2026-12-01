@@ -11,6 +11,7 @@ import { validatePromoCode } from "../../utils/promoCodeValidation";
 import { promoCodesUsers } from "../../models/schema";
 import { WALLET_METHOD_ID, ensureWalletMethod, takeFromWallet } from "../../utils/walletPay";
 
+import { samePhone } from "../../utils/phone";
 const getAuthenticatedStudentId = (req: Request) => {
     const studentId = req.user?.id;
     if (!studentId) throw new UnauthorizedError('Student not logged in');
@@ -33,7 +34,7 @@ const getStudentForPackagePayment = async (studentId: string) => {
 
 const getLinkedParentId = async (parentPhone: string | null) => {
     if (!parentPhone) return null;
-    const [parent] = await db.select({ id: parents.id }).from(parents).where(eq(parents.phoneNumber, parentPhone)).limit(1);
+    const [parent] = await db.select({ id: parents.id }).from(parents).where(samePhone(parents.phoneNumber, parentPhone)).limit(1);
     return parent?.id ?? null;
 };
 
@@ -172,7 +173,7 @@ export const requestPackageBuy = async (req: Request, res: Response) => {
     if (!existingStudent) throw new NotFound("Student not found");
     if (!existingStudent.parentphone) throw new BadRequest("Student does not have a parent phone number");
 
-    const [existingParent] = await db.select({ id: parents.id }).from(parents).where(eq(parents.phoneNumber, existingStudent.parentphone)).limit(1);
+    const [existingParent] = await db.select({ id: parents.id }).from(parents).where(samePhone(parents.phoneNumber, existingStudent.parentphone)).limit(1);
     if (!existingParent) throw new NotFound("Parent not found");
 
     let finalAmount = Number(existingPackage.price);

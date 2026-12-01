@@ -12,6 +12,7 @@ import { v4 as uuidv4 } from "uuid";
 import jwt from "jsonwebtoken";
 import { handleImageUpdate, validateAndSaveLogo, deleteImage } from "../../utils/handleImages";
 
+import { samePhone } from "../../utils/phone";
 const JWT_SECRET = process.env.JWT_SECRET as string;
 
 export const createStudent = async (req: Request, res: Response) => {
@@ -1386,7 +1387,7 @@ export const purchasePackageForStudent = async (req: Request, res: Response) => 
         const [parent] = await db
             .select({ id: parents.id })
             .from(parents)
-            .where(eq(parents.phoneNumber, student.parentphone))
+            .where(samePhone(parents.phoneNumber, student.parentphone))
             .limit(1);
         if (parent) {
             parentId = parent.id;

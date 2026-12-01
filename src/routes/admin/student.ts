@@ -13,6 +13,7 @@ import { getStudentNotes } from "../../controllers/admin/notes";
 import { getStudentsReport } from "../../controllers/admin/reportPages";
 import { getLessonAttendance, saveLessonAttendance } from "../../controllers/admin/lessonAttendance";
 import { getStudentLiveSessions, getStudentLiveBalance } from "../../controllers/admin/studentLiveSessions";
+import { getStudentQuizReportAsAdmin, getStudentExamReportAsAdmin, getStudentDiagnosticReportAsAdmin } from "../../controllers/admin/studentReports";
 import { giveFreeSessions, listFreeSessions } from "../../controllers/admin/freeSessions";
 
 const router = Router();
@@ -35,6 +36,10 @@ router.post("/:id/free-sessions", validate(idParamsSchema, "params"), requirePer
 router.get("/:id/lesson-attendance", validate(idParamsSchema, "params"), requirePermission("students", "View"), catchAsync(getLessonAttendance));
 router.get("/:id/live-sessions", validate(idParamsSchema, "params"), requirePermission("students", "View"), catchAsync(getStudentLiveSessions));
 router.get("/:id/live-balance", validate(idParamsSchema, "params"), requirePermission("students", "View"), catchAsync(getStudentLiveBalance));
+// the student dashboard's Reports, for this student (admin view)
+router.get("/:id/report/quizzes", validate(idParamsSchema, "params"), requirePermission("students", "View"), catchAsync(getStudentQuizReportAsAdmin));
+router.get("/:id/report/exams", validate(idParamsSchema, "params"), requirePermission("students", "View"), catchAsync(getStudentExamReportAsAdmin));
+router.get("/:id/report/diagnostic-exam", validate(idParamsSchema, "params"), requirePermission("students", "View"), catchAsync(getStudentDiagnosticReportAsAdmin));
 router.get("/:id/notes", validate(idParamsSchema, "params"), requirePermission("students", "View"),  catchAsync(getStudentNotes));
 
 // ── Create ────────────────────────────────────────────────────────────────

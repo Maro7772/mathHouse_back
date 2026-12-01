@@ -20,6 +20,9 @@ export const extraHomework = mysqlTable("extra_homework", {
     link: varchar("link", { length: 500 }),       // External URL link / reference
     
     dueDate: timestamp("due_date"),
+
+    // the lesson this homework belongs to (optional) — the student's report shows it on that lesson's row
+    lessonId: char("lesson_id", { length: 255 }),
     
     // Target audience type
     targetType: mysqlEnum("target_type", ["all", "category", "grade", "group", "individual"]).default("individual").notNull(),

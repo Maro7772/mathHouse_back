@@ -5,6 +5,7 @@ export const createExtraHomeworkSchema = z.object({
     description: z.string().optional(),
     pdf: z.string().optional(),       // Base64 encoded PDF or URL
     link: z.string().url("رابط غير صالح").optional().or(z.literal("")),
+    lessonId: z.string().nullable().optional(), // the lesson it belongs to (optional)
     dueDate: z.string().datetime().optional().or(z.string().optional()),
     targetType: z.enum(["all", "category", "grade", "group", "individual"]).default("individual"),
     targetGroupId: z.string().uuid().optional(),
@@ -16,6 +17,7 @@ export const updateExtraHomeworkSchema = z.object({
     description: z.string().optional().nullable(),
     pdf: z.string().optional().nullable(),
     link: z.string().url().optional().or(z.literal("")).nullable(),
+    lessonId: z.string().nullable().optional(),
     dueDate: z.string().optional().nullable(),
     targetType: z.enum(["all", "category", "grade", "group", "individual"]).optional(),
     targetGroupId: z.string().optional().nullable().or(z.literal("")),

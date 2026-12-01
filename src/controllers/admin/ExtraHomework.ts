@@ -64,6 +64,16 @@ const resolveTargetStudents = async (body: {
 };
 
 // ── CREATE EXTRA HOMEWORK ─────────────────────────────────────────
+/** GET /api/admin/extra-homework/lesson-options → every lesson with its course and chapter, for the "Lesson" picker. */
+export const getHomeworkLessonOptions = async (_req: Request, res: Response) => {
+    const rows = await db.execute(sql`
+        SELECT l.id, l.name, c.name AS courseName, ch.name AS chapterName
+        FROM lessons l JOIN courses c ON c.id = l.course_id LEFT JOIN chapters ch ON ch.id = l.chapter_id
+        ORDER BY c.name, ch.\`order\`, l.\`order\`, l.name`);
+    const lessons = ((rows as any)[0] || []).map((r: any) => ({ id: r.id, name: r.name, courseName: r.courseName, chapterName: r.chapterName }));
+    return SuccessResponse(res, { lessons });
+};
+
 export const createExtraHomework = async (req: Request, res: Response) => {
     const adminId = (req as any).user?.id;
     const {
@@ -77,6 +87,7 @@ export const createExtraHomework = async (req: Request, res: Response) => {
         targetGradeId,
         targetGroupId,
         studentIds = [],
+        lessonId,
     } = req.body;
 
     if (!title || !title.trim()) {
@@ -116,6 +127,7 @@ export const createExtraHomework = async (req: Request, res: Response) => {
             targetCategoryId: targetCategoryId || null,
             targetGradeId: targetGradeId || null,
             targetGroupId: targetGroupId || null,
+            lessonId: lessonId || null,
             createdBy: adminId || null,
         });
 
@@ -246,6 +258,7 @@ export const getExtraHomeworkById = async (req: Request, res: Response) => {
             dueDate: extraHomework.dueDate,
             targetType: extraHomework.targetType,
             targetGroupId: extraHomework.targetGroupId,
+            lessonId: extraHomework.lessonId,
             createdAt: extraHomework.createdAt,
             updatedAt: extraHomework.updatedAt,
             categoryName: category.name,
@@ -335,6 +348,7 @@ export const updateExtraHomework = async (req: Request, res: Response) => {
         targetGradeId,
         targetGroupId,
         studentIds,
+        lessonId,
     } = req.body;
 
     const [existing] = await db
@@ -355,6 +369,7 @@ export const updateExtraHomework = async (req: Request, res: Response) => {
     if (targetCategoryId !== undefined) updateData.targetCategoryId = targetCategoryId || null;
     if (targetGradeId !== undefined) updateData.targetGradeId = targetGradeId || null;
     if (targetGroupId !== undefined) updateData.targetGroupId = targetGroupId || null;
+    if (lessonId !== undefined) updateData.lessonId = lessonId || null;
 
     if (pdf !== undefined) {
         if (pdf === null || pdf === "") {

@@ -91,10 +91,12 @@ async function studentScores(studentId: string, lessonIds: string[]) {
     // extra homework (a PDF the student submits and admin grades)
     const hwRows = await db.select({
         id: extraHomeworkStudents.id, homeworkId: extraHomework.id, title: extraHomework.title, dueDate: extraHomework.dueDate,
+        lessonId: extraHomework.lessonId, lessonName: lessons.name, pdfUrl: extraHomework.pdfUrl, link: extraHomework.link, submittedPdf: extraHomeworkStudents.submittedPdf,
         status: extraHomeworkStudents.status, submittedAt: extraHomeworkStudents.submittedAt,
         score: extraHomeworkStudents.score, feedback: extraHomeworkStudents.feedback, reviewedAt: extraHomeworkStudents.reviewedAt,
     }).from(extraHomeworkStudents)
         .innerJoin(extraHomework, eq(extraHomework.id, extraHomeworkStudents.homeworkId))
+        .leftJoin(lessons, eq(lessons.id, extraHomework.lessonId))
         .where(eq(extraHomeworkStudents.studentId, studentId));
     const now = Date.now();
     const homework = hwRows.map(h => {

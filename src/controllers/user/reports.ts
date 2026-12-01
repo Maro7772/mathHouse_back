@@ -24,7 +24,8 @@ import {
     studentAnswers,
     diagnosticExam,
     diagnosticExamAttempt,
-    studentDiagnosticAnswers
+    studentDiagnosticAnswers,
+    chapters,
 } from "../../models/schema";
 import { eq, and, inArray, or, desc, sql } from "drizzle-orm";
 import { SuccessResponse } from "../../utils/response";
@@ -34,6 +35,30 @@ const getStudentId = (req: Request): string => {
     if (!req.user?.id) throw new UnauthorizedError("Not authenticated");
     return req.user.id;
 };
+
+/** Lessons the student owns — enrolled by lesson, chapter, semester or course (active or expired) — optionally in one course. */
+async function ownedLessonIds(studentId: string, courseId?: string): Promise<string[]> {
+    const rows = await db
+        .select({ courseId: enrolledItems.courseId, semesterId: enrolledItems.semesterId, chapterId: enrolledItems.chapterId, lessonId: enrolledItems.lessonId })
+        .from(enrolledItems)
+        .where(and(eq(enrolledItems.studentId, studentId), inArray(enrolledItems.status, ["active", "expired"])));
+    // an enrollment row is as specific as its deepest id (a lesson row may also carry its course id)
+    const lessonRows = rows.filter(r => r.lessonId), chapterRows = rows.filter(r => !r.lessonId && r.chapterId);
+    const semesterRows = rows.filter(r => !r.lessonId && !r.chapterId && r.semesterId);
+    const courseRows = rows.filter(r => !r.lessonId && !r.chapterId && !r.semesterId && r.courseId);
+    const conds: any[] = [];
+    if (lessonRows.length) conds.push(inArray(lessons.id, [...new Set(lessonRows.map(r => r.lessonId!))]));
+    if (chapterRows.length) conds.push(inArray(lessons.chapterId, [...new Set(chapterRows.map(r => r.chapterId!))]));
+    if (courseRows.length) conds.push(inArray(lessons.courseId, [...new Set(courseRows.map(r => r.courseId!))]));
+    if (semesterRows.length) {
+        const semChapters = await db.select({ id: chapters.id }).from(chapters).where(inArray(chapters.semesterId, [...new Set(semesterRows.map(r => r.semesterId!))]));
+        if (semChapters.length) conds.push(inArray(lessons.chapterId, semChapters.map(c => c.id)));
+    }
+    if (!conds.length) return [];
+    const found = await db.select({ id: lessons.id }).from(lessons)
+        .where(and(or(...conds), courseId ? eq(lessons.courseId, courseId) : undefined));
+    return found.map(l => l.id);
+}
 
 export const getStudentQuizReports = async (req: Request, res: Response) => {
     const studentId = getStudentId(req);
@@ -55,15 +80,26 @@ export const getStudentQuizReports = async (req: Request, res: Response) => {
 
     const attemptQuizIds = studentAttempts.map(a => a.quizId);
 
-    // 2. Fetch all quizzes in student's category OR quizzes that the student has attempted
+    // 2. Every quiz on a lesson the student owns (lesson quizzes have no category of their own, so the category
+    //    match alone missed most of them), plus quizzes in the student's category and quizzes they attempted
     const whereConditions = [
         eq(quizzes.categoryId, studentCategory),
         eq(courses.categoryId, studentCategory)
     ];
 
+    const myLessonIds = await ownedLessonIds(studentId);
+    if (myLessonIds.length > 0) {
+        whereConditions.push(inArray(quizzes.lessonId, myLessonIds));
+    }
+
     if (attemptQuizIds.length > 0) {
         whereConditions.push(inArray(quizzes.id, attemptQuizIds));
     }
+
+    // subject chip: the quiz's course, or (lesson quizzes have no course of their own) its lesson's course
+    const courseLessonIds = courseId
+        ? (await db.select({ id: lessons.id }).from(lessons).where(eq(lessons.courseId, courseId))).map(l => l.id)
+        : [];
 
     const allQuizzes = await db
         .select({
@@ -83,7 +119,9 @@ export const getStudentQuizReports = async (req: Request, res: Response) => {
         .where(and(
             or(...whereConditions),
             eq(quizzes.isActive, true),
-            courseId ? eq(quizzes.courseId, courseId) : undefined, // subject chip
+            courseId
+                ? (courseLessonIds.length ? or(eq(quizzes.courseId, courseId), inArray(quizzes.lessonId, courseLessonIds)) : eq(quizzes.courseId, courseId))
+                : undefined, // subject chip
         ));
 
     // 3. Gather all unique lesson IDs from quizzes
@@ -245,7 +283,8 @@ export const getStudentQuizReports = async (req: Request, res: Response) => {
     });
 
     // "buying mistakes" = a package with answers; without it the score and the number of mistakes still show
-    const mistakesUnlocked = await hasMistakesAccess(studentId);
+    // admin looking at a student (routes/admin/student.ts → report/*) always sees the mistakes
+    const mistakesUnlocked = (req as any).adminView === true || await hasMistakesAccess(studentId);
 
     // 9. Construct final report data
     const reportData = allQuizzes.map(quiz => {
@@ -443,7 +482,8 @@ export const getStudentExamReports = async (req: Request, res: Response) => {
         qc.forEach(r => questionCounts.set(r.examId, Number(r.n) || 0));
     }
     // "buying mistakes" = a package with answers (same rule as the exam answers page and quiz mistakes)
-    const mistakesUnlocked = await hasMistakesAccess(studentId);
+    // admin looking at a student (routes/admin/student.ts → report/*) always sees the mistakes
+    const mistakesUnlocked = (req as any).adminView === true || await hasMistakesAccess(studentId);
 
     // 4. Gather completed attempt IDs to fetch mistakes
     const completedAttemptIds = studentAttempts

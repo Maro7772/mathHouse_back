@@ -11,6 +11,7 @@ import bcrypt from "bcrypt";
 import { randomUUID } from "crypto";
 import { Student } from "../../models/schema";
 
+import { samePhone } from "../../utils/phone";
 export const createParent = async (req: Request, res: Response) => {
     const { name, email, phoneNumber, password, status, studentIds } = req.body;
 
@@ -107,7 +108,7 @@ export const getParentById = async (req: Request, res: Response) => {
         ? await db
             .select({ id: Student.id, firstname: Student.firstname, lastname: Student.lastname, nickname: Student.nickname, email: Student.email })
             .from(Student)
-            .where(eq(Student.parentphone, parent[0].phoneNumber))
+            .where(samePhone(Student.parentphone, parent[0].phoneNumber)) // any format of the same number
         : [];
     const students = linked.map((s) => ({ id: s.id, name: `${s.firstname || ""} ${s.lastname || ""}`.trim(), nickname: s.nickname || "", email: s.email || "" }));
 
@@ -209,7 +210,7 @@ export const updateParent = async (req: Request, res: Response) => {
     await db
         .update(Student)
         .set({ parentphone: null })
-        .where(eq(Student.parentphone, currentParentPhone));
+        .where(samePhone(Student.parentphone, currentParentPhone));
 
     // ثانياً: ربط مجموعة الطلاب الجديدة بولي الأمر دفعة واحدة بـ Query واحدة سريعة
     if (uniqueStudentIds.length > 0) {
