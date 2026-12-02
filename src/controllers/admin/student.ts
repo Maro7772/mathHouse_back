@@ -3,7 +3,7 @@ import { db } from "../../models/connection";
 import { category, Student, wallet, walletTransaction, grade as gradeTable, courses, chapters, lessons, enrolledItems, prices, packages, paymentMethod, payment, parents, examAttempts, Exams, notes } from "../../models/schema";
 import { studentAvailabilityPlans, studentAvailabilitySlots } from "../../models/schema/admin/StudentAvailabilityPlan";
 import { groupStudents } from "../../models/schema/admin/Groups";
-import { eq, or, like, isNull, and, inArray, isNotNull, sql, gt, desc } from "drizzle-orm";
+import { eq, ne, or, like, isNull, and, inArray, isNotNull, sql, gt, desc } from "drizzle-orm";
 import { SuccessResponse } from "../../utils/response";
 import { NotFound } from "../../Errors/NotFound";
 import { BadRequest } from "../../Errors/BadRequest";
@@ -397,11 +397,12 @@ export const updateStudent = async (req: Request, res: Response) => {
         throw new NotFound("student not found");
     }
 
-    if (email && email !== existingStudent[0].email) {
+    // another student with this email (any capitals) — the student being edited doesn't count
+    if (email && email.toLowerCase() !== String(existingStudent[0].email ?? "").trim().toLowerCase()) {
         const emailExists = await db
-            .select()
+            .select({ id: Student.id })
             .from(Student)
-            .where(eq(Student.email, email));
+            .where(and(eq(Student.email, email), ne(Student.id, id)));
 
         if (emailExists.length > 0) {
             throw new BadRequest("email already exists");

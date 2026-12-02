@@ -18,7 +18,8 @@ export const studentSchema = z.object({
 export const updateStudentSchema = z.object({
     firstname: z.string().min(2, "firstname must be at least 2 characters").max(255).optional(),
     lastname: z.string().min(2, "lastname must be at least 2 characters").max(255).optional(),
-    nickname: z.string().min(2, "nickname must be at least 2 characters").max(255).optional(),
+    // the Edit page sends "" for a student without a nickname — that keeps it as it is
+    nickname: z.string().trim().max(255).refine((v) => v === "" || v.length >= 2, "nickname must be at least 2 characters").optional(),
     email: z.string().trim().toLowerCase().email("email is not valid").optional(),
     // admin sets a new password for the student (blank in the form = keep the current one)
     password: z.string().min(8, "password must be at least 8 characters").optional(),
