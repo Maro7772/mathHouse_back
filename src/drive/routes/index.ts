@@ -10,7 +10,7 @@ import {
   uploadDriveFile,
   getLessonVideo
 } from '../controllers/controller';
-import { downloadFolder } from '../controllers/download';
+import { createFolderDownloadLink, downloadFolder } from '../controllers/download';
 import { authenticated } from '../../middlewares/authenticated';
 import { authorizeRoles } from '../../middlewares/authorized';
 import { requireDriveSuperAdmin } from '../middlewares/superAdmin';
@@ -40,8 +40,10 @@ router.post('/upload/file', authenticated, authorizeRoles('admin', 'driver'), re
 router.get('/folders', authenticated, authorizeRoles('admin', 'driver'), requireDriveSuperAdmin, getDriveContents);
 router.get('/folders/:folderId', authenticated, authorizeRoles('admin', 'driver'), requireDriveSuperAdmin, getDriveContents);
 router.post('/folders', authenticated, authorizeRoles('admin', 'driver'), requireDriveSuperAdmin, createFolder);
-// the folder and its sub-folders as one .zip (PDFs and images; videos are listed, they stay in the video library)
-router.get('/folders/:folderId/download', authenticated, authorizeRoles('admin', 'driver'), requireDriveSuperAdmin, downloadFolder);
+// the folder and its sub-folders as one .zip (PDFs and images; videos are listed, they stay in the video library):
+// a logged-in admin gets a link that works for a few minutes, and the browser downloads it (the link is the permission)
+router.post('/folders/:folderId/download-link', authenticated, authorizeRoles('admin', 'driver'), requireDriveSuperAdmin, createFolderDownloadLink);
+router.get('/folders/:folderId/download', downloadFolder);
 router.delete('/folders/:folderId', authenticated, authorizeRoles('admin', 'driver'), requireDriveSuperAdmin, deleteFolder);
 router.delete('/files/:fileId', authenticated, authorizeRoles('admin', 'driver'), requireDriveSuperAdmin, deleteDriveFile);
 

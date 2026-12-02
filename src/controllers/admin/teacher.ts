@@ -2,7 +2,7 @@ import { Request, Response } from "express";
 import { db } from "../../models/connection";
 import { category, courses, teachers, courseTeachers, lessons, chapters, sessions, questions, questionOptions, sessionPackageDeductions } from "../../models/schema";
 import { studentDiagnosticAnswers } from "../../models/schema/user/studentDiagnosticAnswers";
-import { eq, and, inArray, or } from "drizzle-orm";
+import { eq, and, inArray, or, sql } from "drizzle-orm";
 import { NotFound } from "../../Errors";
 import { refundSessionCharges } from "../../utils/sessionAttendance";
 import { SuccessResponse } from "../../utils/response";
@@ -223,16 +223,30 @@ export const updateTeacher = async (req: Request, res: Response) => {
 
 /** How much a teacher delete removes. */
 async function teacherFootprint(id: string) {
-    const [lessonRows, chapterRows, sessionRows] = await Promise.all([
-        db.select({ id: lessons.id }).from(lessons).where(eq(lessons.teacherId, id)),
+    const [chapterRows, sessionRows] = await Promise.all([
         db.select({ id: chapters.id }).from(chapters).where(eq(chapters.teacherId, id)),
         db.select({ id: sessions.id }).from(sessions).where(eq(sessions.teacherId, id)),
     ]);
+    const chapterIds = chapterRows.map(c => c.id);
+    // their lessons, plus every lesson inside their chapters — a chapter's lessons can belong to another teacher,
+    // and deleting the chapter deletes those too
+    const lessonRows = await db.select({ id: lessons.id, teacherId: lessons.teacherId }).from(lessons)
+        .where(chapterIds.length ? or(eq(lessons.teacherId, id), inArray(lessons.chapterId, chapterIds)) : eq(lessons.teacherId, id));
     const lessonIds = lessonRows.map(l => l.id);
-    const questionRows = lessonIds.length
-        ? await db.select({ id: questions.id }).from(questions).where(inArray(questions.lessonId, lessonIds))
-        : [];
-    return { lessonIds, chapters: chapterRows.length, sessionIds: sessionRows.map(s => s.id), questionIds: questionRows.map(q => q.id) };
+    const otherTeachersLessons = lessonRows.filter(l => l.teacherId !== id).length;
+    const sessionIds = sessionRows.map(s => s.id);
+    const [questionRows, paidRows] = await Promise.all([
+        lessonIds.length ? db.select({ id: questions.id }).from(questions).where(inArray(questions.lessonId, lessonIds)) : [],
+        // paid uses of the live balance on these sessions: they disappear from the reports with the sessions
+        sessionIds.length
+            ? db.select({ n: sql<number>`COUNT(*)` }).from(sessionPackageDeductions)
+                .where(and(inArray(sessionPackageDeductions.sessionId, sessionIds), eq(sessionPackageDeductions.chargeStatus, "paid")))
+            : [{ n: 0 }],
+    ]);
+    return {
+        lessonIds, otherTeachersLessons, chapters: chapterRows.length, sessionIds,
+        questionIds: questionRows.map(q => q.id), paidCharges: Number(paidRows[0]?.n ?? 0),
+    };
 }
 
 /** GET /api/admin/teacher/:id/delete-check → what deleting this teacher removes. */
@@ -244,9 +258,11 @@ export const getTeacherDeleteCheck = async (req: Request, res: Response) => {
     return SuccessResponse(res, {
         teacher: t,
         lessons: f.lessonIds.length,
+        otherTeachersLessons: f.otherTeachersLessons,  // other teachers' lessons inside this teacher's chapters
         questions: f.questionIds.length,
         chapters: f.chapters,
         sessions: f.sessionIds.length,
+        paidCharges: f.paidCharges,                    // live sessions students paid for (upcoming ones are given back)
     });
 };
 

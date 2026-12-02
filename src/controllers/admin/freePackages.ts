@@ -3,7 +3,7 @@
 // like any 0 EGP package) and adds the package's sessions / exams / questions to the student's balance.
 import { Request, Response } from "express";
 import { randomUUID } from "crypto";
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, like, sql } from "drizzle-orm";
 import { db } from "../../models/connection";
 import { Student, packages, payment, paymentMethod, parents, category, courses, admins, enrolledItems, chapters, lessons } from "../../models/schema";
 import { SuccessResponse } from "../../utils/response";
@@ -25,7 +25,7 @@ async function enrolledCourseIds(studentId: string): Promise<string[]> {
 }
 
 /** GET /api/admin/student/:id/free-packages → { packages: the packages of the courses the student is enrolled in,
- *  courses: those courses, given: free packages this student got } */
+ *  courses: those courses, given: packages admin gave this student for free } */
 export const listFreePackages = async (req: Request, res: Response) => {
     const studentId = String(req.params.id);
     const courseIds = await enrolledCourseIds(studentId);
@@ -40,13 +40,19 @@ export const listFreePackages = async (req: Request, res: Response) => {
             .orderBy(asc(courses.name), asc(packages.type), asc(packages.name)),
         db.select({ id: payment.id, createdAt: payment.createdAt, reason: payment.reason, name: packages.name, type: packages.type, number: packages.number })
             .from(payment).innerJoin(packages, eq(packages.id, payment.packageId))
-            .where(and(eq(payment.studentId, studentId), eq(payment.amount, 0), eq(payment.status, "completed"), eq(payment.isDeleted, false)))
+            // only the ones given here (a 0 EGP package bought the normal way isn't "given by admin")
+            .where(and(eq(payment.studentId, studentId), eq(payment.amount, 0), eq(payment.status, "completed"), eq(payment.isDeleted, false),
+                like(payment.reason, `${FREE_PREFIX}%`)))
             .orderBy(desc(payment.createdAt)),
     ]);
     return SuccessResponse(res, {
         packages: all.map(p => ({ ...p, price: Number(p.price) })),
         enrolledCourses: courseIds.length,
-        given: given.map(g => ({ ...g, reason: String(g.reason ?? "").trim() })),
+        given: given.map(g => {
+            const reason = String(g.reason ?? "").trim();
+            const by = reason.match(/^Free package from admin \(([^)]*)\):/)?.[1] ?? null;
+            return { ...g, reason, givenBy: by };
+        }),
     });
 };
 
@@ -74,6 +80,12 @@ export const giveFreePackage = async (req: Request, res: Response) => {
     const empty = pkgs.filter(p => !p.number || p.number <= 0);
     if (empty.length) throw new BadRequest(`Nothing to add (count is 0): ${empty.map(p => p.name).join(", ")}`);
     if (pkgs.some(p => !(p.type in COL))) throw new BadRequest("Unknown package type");
+
+    // a double click (or a second admin) giving the same package again within a minute
+    const recent = await db.select({ name: packages.name }).from(payment).innerJoin(packages, eq(packages.id, payment.packageId))
+        .where(and(eq(payment.studentId, studentId), inArray(payment.packageId, packageIds), eq(payment.amount, 0),
+            like(payment.reason, `${FREE_PREFIX}%`), gte(payment.createdAt, sql`NOW() - INTERVAL 1 MINUTE`)));
+    if (recent.length) throw new BadRequest(`Already given just now: ${[...new Set(recent.map(r => r.name))].join(", ")} — refresh the page`);
 
     // a payment needs a method: the first active manual one (it's 0 EGP, so it doesn't matter which)
     const [method] = await db.select({ id: paymentMethod.id }).from(paymentMethod)
