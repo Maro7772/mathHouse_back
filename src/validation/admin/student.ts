@@ -4,7 +4,8 @@ export const studentSchema = z.object({
     firstname: z.string().min(2, "firstname must be at least 2 characters").max(255),
     lastname: z.string().min(2, "lastname must be at least 2 characters").max(255),
     nickname: z.string().min(2, "nickname must be at least 2 characters").max(255),
-    email: z.string().email("email is not valid"),
+    // emails are saved trimmed and lower-case, so the student logs in with exactly what admin typed
+    email: z.string().trim().toLowerCase().email("email is not valid"),
     password: z.string().min(8, "password must be at least 8 characters"),
     //TODO: add validation for most countries numbers
     phone: z.string(),
@@ -18,7 +19,9 @@ export const updateStudentSchema = z.object({
     firstname: z.string().min(2, "firstname must be at least 2 characters").max(255).optional(),
     lastname: z.string().min(2, "lastname must be at least 2 characters").max(255).optional(),
     nickname: z.string().min(2, "nickname must be at least 2 characters").max(255).optional(),
-    email: z.string().email("email is not valid").optional(),
+    email: z.string().trim().toLowerCase().email("email is not valid").optional(),
+    // admin sets a new password for the student (blank in the form = keep the current one)
+    password: z.string().min(8, "password must be at least 8 characters").optional(),
     phone: z.string().optional(),
     category: z.string().uuid("category id is not valid").optional(),
     grade: z.string().uuid("grade id is not valid").optional(),

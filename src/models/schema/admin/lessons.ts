@@ -16,7 +16,7 @@ export const lessons = mysqlTable("lessons", {
     session_pdf: varchar("session_pdf", { length: 500 }),
     session_answers_pdf: varchar("session_answers_pdf", { length: 500 }),
 
-    teacherId: char("teacher_id", { length: 255 }).notNull().references(() => teachers.id, { onDelete: "cascade" }),
+    teacherId: char("teacher_id", { length: 255 }).references(() => teachers.id, { onDelete: "cascade" }), // optional (Sync from Drive adds none)
     order: int("order").notNull(),
     preRequisition: varchar("pre_requisition", { length: 255 }),
     whatYouGain: varchar("what_you_gain", { length: 255 }),

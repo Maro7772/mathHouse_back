@@ -130,7 +130,8 @@ export const studentSignup = async (req: Request, res: Response) => {
 };
 
 export const studentLogin = async (req: Request, res: Response) => {
-    const { email, password } = req.body;
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    const password = typeof req.body?.password === "string" ? req.body.password : "";
 
     if (!email || !password) {
         throw new BadRequest("Email and password are required");

@@ -450,8 +450,10 @@ export const updateStudent = async (req: Request, res: Response) => {
     if (grade) updateData.grade = grade;
     if (parentphone) updateData.parentphone = parentphone;
 
-    if(password){
+    if (password) {
         updateData.password = await bcrypt.hash(password, 10);
+        // admin gave this password: the student can log in with it (no email verification needed)
+        updateData.isVerified = true;
     }
 
     if (Object.keys(updateData).length === 0) {

@@ -13,6 +13,7 @@ import {
     getCoursesbyCategoryId,
     selectionCourses
 } from "../../controllers/admin/courses";
+import { applyDriveSync, getDriveSyncOptions, previewDriveSync } from "../../controllers/admin/driveSync";
 import { catchAsync } from "../../utils/catchAsync";
 import { requirePermission } from "../../middlewares/requirePermission";
 
@@ -23,6 +24,10 @@ router.get("/categories", requirePermission("courses", "View"), catchAsync(getCa
 router.get("/selection",  requirePermission("courses", "View"), catchAsync(selectionCourses));
 
 // ── List & detail ─────────────────────────────────────────────────────────
+// Sync from Drive: what's uploaded to the Drive shows up in the course (preview first, then add only what's new)
+router.get("/drive-sync",          requirePermission("courses", "View"), catchAsync(getDriveSyncOptions));
+router.post("/drive-sync/preview", requirePermission("courses", "View"), catchAsync(previewDriveSync));
+router.post("/drive-sync/apply",   requirePermission("courses", "Add"),  catchAsync(applyDriveSync));
 router.get("/catalog", requirePermission("courses", "View"), catchAsync(getCatalogOverview));
 router.get("/",                         requirePermission("courses", "View"),   catchAsync(getAllCourses));
 router.get("/category/:categoryId",     requirePermission("courses", "View"),   catchAsync(getCoursesbyCategoryId));
