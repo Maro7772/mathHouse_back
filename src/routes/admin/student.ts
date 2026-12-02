@@ -15,6 +15,7 @@ import { getLessonAttendance, saveLessonAttendance } from "../../controllers/adm
 import { getStudentLiveSessions, getStudentLiveBalance } from "../../controllers/admin/studentLiveSessions";
 import { getStudentQuizReportAsAdmin, getStudentExamReportAsAdmin, getStudentDiagnosticReportAsAdmin } from "../../controllers/admin/studentReports";
 import { giveFreeSessions, listFreeSessions } from "../../controllers/admin/freeSessions";
+import { giveFreePackage, listFreePackages } from "../../controllers/admin/freePackages";
 
 const router = Router();
 
@@ -33,6 +34,8 @@ router.get("/:id/packages",        validate(idParamsSchema, "params"), requirePe
 // Free live sessions admin gives, with a reason (added to the live balance; reports show them as free)
 router.get("/:id/free-sessions",  validate(idParamsSchema, "params"), requirePermission("students", "View"), catchAsync(listFreeSessions));
 router.post("/:id/free-sessions", validate(idParamsSchema, "params"), requirePermission("students", "Edit"), catchAsync(giveFreeSessions));
+router.get("/:id/free-packages",  validate(idParamsSchema, "params"), requirePermission("students", "View"), catchAsync(listFreePackages));
+router.post("/:id/free-packages", validate(idParamsSchema, "params"), requirePermission("students", "Edit"), catchAsync(giveFreePackage));
 router.get("/:id/lesson-attendance", validate(idParamsSchema, "params"), requirePermission("students", "View"), catchAsync(getLessonAttendance));
 router.get("/:id/live-sessions", validate(idParamsSchema, "params"), requirePermission("students", "View"), catchAsync(getStudentLiveSessions));
 router.get("/:id/live-balance", validate(idParamsSchema, "params"), requirePermission("students", "View"), catchAsync(getStudentLiveBalance));

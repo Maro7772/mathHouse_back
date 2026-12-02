@@ -49,11 +49,11 @@ export const searchStudents = async (req: Request, res: Response) => {
     if (typeof req.query.ids === "string" && req.query.ids.trim()) {
         const ids = [...new Set(req.query.ids.split(",").map((x) => x.trim()).filter(Boolean))].slice(0, 200);
         const picked = ids.length ? await db
-            .select({ id: Student.id, firstname: Student.firstname, lastname: Student.lastname, nickname: Student.nickname, email: Student.email })
+            .select({ id: Student.id, firstname: Student.firstname, lastname: Student.lastname, nickname: Student.nickname, email: Student.email, liveBalance: Student.livebalance })
             .from(Student)
             .where(inArray(Student.id, ids)) : [];
         return SuccessResponse(res, {
-            data: picked.map((s) => ({ value: s.id, label: `${s.firstname} ${s.lastname}`, nickname: s.nickname, email: s.email })),
+            data: picked.map((s) => ({ value: s.id, label: `${s.firstname} ${s.lastname}`, nickname: s.nickname, email: s.email, liveBalance: Number(s.liveBalance ?? 0) })),
             pagination: { total: picked.length, page: 1, limit: picked.length, totalPages: 1 },
         });
     }
@@ -68,6 +68,7 @@ export const searchStudents = async (req: Request, res: Response) => {
             nickname: Student.nickname,
             email: Student.email,
             phone: Student.phone,
+            liveBalance: Student.livebalance, // live sessions left — shown when picking students for a session
         })
         .from(Student)
         .where(
@@ -101,7 +102,8 @@ export const searchStudents = async (req: Request, res: Response) => {
             value: s.id,
             label: `${s.firstname} ${s.lastname}`,
             nickname: s.nickname,
-            email: s.email
+            email: s.email,
+            liveBalance: Number(s.liveBalance ?? 0),
         })),
         pagination: {
             total: Number(total),

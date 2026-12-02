@@ -24,7 +24,7 @@ export async function studentLiveBalance(studentId: string) {
     const [st] = await db.select({ live: Student.livebalance }).from(Student).where(eq(Student.id, studentId));
 
     const [buys, grants, charges, uncharged] = await Promise.all([
-        db.select({ id: payment.id, date: payment.createdAt, amount: payment.amount, name: packages.name, sessions: packages.number })
+        db.select({ id: payment.id, date: payment.createdAt, amount: payment.amount, name: packages.name, sessions: packages.number, reason: payment.reason })
             .from(payment).innerJoin(packages, eq(packages.id, payment.packageId))
             .where(and(eq(payment.studentId, studentId), eq(packages.type, "live"), eq(payment.status, "completed"), eq(payment.isDeleted, false)))
             .orderBy(asc(payment.createdAt)),
@@ -50,7 +50,7 @@ export async function studentLiveBalance(studentId: string) {
     const freeSources: BalanceSource[] = [
         ...buys.filter(b => Number(b.amount) <= 0).map(b => ({
             id: b.id, type: "gift_package" as const, date: b.date, sessions: Number(b.sessions) || 0, used: 0,
-            name: b.name, amount: 0, reason: "0 EGP package", givenBy: null,
+            name: b.name, amount: 0, reason: String(b.reason ?? "").trim() || "0 EGP package", givenBy: null,
         })),
         ...grants.map(g => ({
             id: g.id, type: "admin_gift" as const, date: g.date, sessions: Number(g.sessions) || 0, used: 0,
@@ -83,7 +83,7 @@ export async function studentLiveBalance(studentId: string) {
                 kind: "gift", sourceId: free.id,
                 why: free.type === "admin_gift"
                     ? `Free session from admin${free.givenBy ? ` (${free.givenBy})` : ""}: ${free.reason}`
-                    : `Free from a 0 EGP package: ${free.name}`,
+                    : `Free package ${free.name}${free.reason && free.reason !== "0 EGP package" ? ` — ${free.reason}` : ""}`,
             }
             : { kind: "gift", sourceId: null, why: "Free — balance added by hand, no payment or reason recorded" });
     }
