@@ -14,6 +14,7 @@ import {
     // submitTeacherSessionRatings,
 } from "../../controllers/teacher/SessionRating";
 import { updateMeetingLink, saveAttendance } from "../../controllers/teacher/portal";
+import { getPendingStudentRatings, getSessionStudentRatings, saveSessionStudentRatings } from "../../controllers/teacher/studentRatings";
 import { validate } from "../../middlewares/validation";
 import { meetingLinkSchema, attendanceSchema } from "../../validation/teacher/portal";
 import { catchAsync } from "../../utils/catchAsync";
@@ -31,6 +32,10 @@ router.get("/past", catchAsync(getPastTeacherSessions));
 
 // GET /api/teacher/sessions/students/:studentId/ratings — student ratings across teacher's sessions
 router.get("/students/:studentId/ratings", catchAsync(getStudentSessionRatings));
+
+// ── The teacher rates every student after every session (required) ──
+// GET /api/teacher/sessions/student-ratings/pending      — sessions still waiting for ratings (before "/:id")
+router.get("/student-ratings/pending", catchAsync(getPendingStudentRatings));
 
 // GET /api/teacher/sessions/:id                        — single session detail with resources
 router.get("/:id", catchAsync(getTeacherSessionById));
@@ -58,6 +63,10 @@ router.get("/:id/ratings", catchAsync(getSessionRatings));
 
 // GET /api/teacher/sessions/:id/rating-form            — get active questions + students for session rating
 router.get("/:id/rating-form", catchAsync(getTeacherSessionRatingForm));
+
+// GET / PUT /api/teacher/sessions/:id/student-ratings — one ended session's students: rate them, or change it
+router.get("/:id/student-ratings", catchAsync(getSessionStudentRatings));
+router.put("/:id/student-ratings", catchAsync(saveSessionStudentRatings));
 
 // POST /api/teacher/sessions/:id/ratings               — submit ratings (1-10) for session students
 // router.post("/:id/ratings", catchAsync(submitTeacherSessionRatings));

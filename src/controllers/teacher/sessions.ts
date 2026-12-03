@@ -218,7 +218,7 @@ async function fetchSessionRatings(sessionIds: string[]) {
 /**
  * Lightweight student list (direct + via groups) with attendance status, grouped by sessionId.
  */
-async function fetchSessionStudentsLite(sessionIds: string[]) {
+export async function fetchSessionStudentsLite(sessionIds: string[]) {
     const bySession = new Map<string, { id: string; name: string; avatar: string | null; attendance: string; chargeStatus: string | null; liveBalance: number }[]>();
     if (sessionIds.length === 0) return bySession;
 

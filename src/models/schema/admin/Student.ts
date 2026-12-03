@@ -23,4 +23,6 @@ export const Student = mysqlTable("student", {
     plannerActive: boolean("planner_active").notNull().default(true),
     
     avatar:varchar("avatar",{length:255}),
+    // the assistant (an admin with the "Assistant" role) who follows this student — FK in the DB, ON DELETE SET NULL
+    assistantId: char("assistant_id", { length: 255 }),
 })

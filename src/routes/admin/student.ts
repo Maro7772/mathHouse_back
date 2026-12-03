@@ -16,8 +16,20 @@ import { getStudentLiveSessions, getStudentLiveBalance } from "../../controllers
 import { getStudentQuizReportAsAdmin, getStudentExamReportAsAdmin, getStudentDiagnosticReportAsAdmin } from "../../controllers/admin/studentReports";
 import { giveFreeSessions, listFreeSessions } from "../../controllers/admin/freeSessions";
 import { giveFreePackage, listFreePackages } from "../../controllers/admin/freePackages";
+import { canSeeStudent } from "../../utils/assistants";
+import { ForbiddenError } from "../../Errors";
 
 const router = Router();
+
+// An assistant only reaches their own students (admins and super admins reach everyone) — every route with :id.
+router.param("id", async (req, _res, next, id) => {
+    try {
+        if (await canSeeStudent(req, String(id))) return next();
+        next(new ForbiddenError("This student isn't one of yours"));
+    } catch (err) {
+        next(err);
+    }
+});
 
 // ── Selection helpers ──────────────────
 router.get("/select", requirePermission("students", "View"), catchAsync(selection));

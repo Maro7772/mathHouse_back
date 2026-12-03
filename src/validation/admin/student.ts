@@ -12,7 +12,9 @@ export const studentSchema = z.object({
     category: z.string().uuid("category id is not valid"),
     grade: z.string().uuid("grade id is not valid"),
     //TODO: add validation for most countries numbers
-    parentphone: z.string().optional()
+    parentphone: z.string().optional(),
+    // the assistant who follows the student ("" / null = none)
+    assistantId: z.string().nullable().optional(),
 });
 
 export const updateStudentSchema = z.object({
@@ -27,6 +29,7 @@ export const updateStudentSchema = z.object({
     category: z.string().uuid("category id is not valid").optional(),
     grade: z.string().uuid("grade id is not valid").optional(),
     parentphone: z.string().optional(),
+    assistantId: z.string().nullable().optional(),
     oldPassword: z.string().optional(),
     newPassword: z.string().min(8, "password must be at least 8 characters").optional()
 }).refine((data) => {

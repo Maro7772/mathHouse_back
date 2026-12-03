@@ -11,7 +11,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import { db } from "../../models/connection";
 import {
     Student, sessions, sessionUsers, sessionGroups, sessionAttendance, sessionPackageDeductions, teachers,
-    groupStudents, sessionStudentRatings,
+    groupStudents, sessionStudentRatings, teacherStudentRatings,
 } from "../../models/schema";
 import { SuccessResponse } from "../../utils/response";
 import { NotFound } from "../../Errors";
@@ -42,7 +42,9 @@ const avg = (xs: number[]) => (xs.length ? Math.round((xs.reduce((a, b) => a + b
  * GET /api/admin/student/:id/live-sessions
  * → { student, summary, sessions: [{ id, name, type, teacherName, date, timeFrom, timeTo, lengthMinutes, state,
  *      attendance, entered, joinedAt, lastJoinedAt, joinCount, minutesLate, attendedMinutes, attendedPercent,
- *      markedAt, how, chargeStatus, teacherRating, teacherComment, cancelledBy }] }
+ *      markedAt, how, chargeStatus, studentRating, studentComment, teacherStars, teacherComment, cancelledBy }] }
+ *  studentRating / studentComment = the student's rating of the session (1–10); teacherStars / teacherComment = the
+ *  teacher's rating of the student after the session (1–5 stars).
  *   state: "upcoming" | "live" | "ended" | "cancelled"
  *   attendance: "attended" | "absent" | "not_yet" | "cancelled"
  *   how: "joined" (pressed Join on the site) | "marked" (teacher / admin marked present) | null
@@ -72,7 +74,7 @@ export const getStudentLiveSessions = async (req: Request, res: Response) => {
         return SuccessResponse(res, { student: { id: student.id, name }, summary: summarize([]), sessions: [] });
     }
 
-    const [rows, ratings] = await Promise.all([
+    const [rows, ratings, teacherRatings] = await Promise.all([
         db.select({
             id: sessions.id, name: sessions.name, type: sessions.sessionRelationalType, status: sessions.status,
             cancelledBy: sessions.cancelledBy, sessionDate: sessions.sessionDate, startDate: sessions.startDate,
@@ -81,7 +83,11 @@ export const getStudentLiveSessions = async (req: Request, res: Response) => {
         db.select({ sessionId: sessionStudentRatings.sessionId, rating: sessionStudentRatings.overallRating, comment: sessionStudentRatings.generalComment })
             .from(sessionStudentRatings)
             .where(and(eq(sessionStudentRatings.studentId, studentId), inArray(sessionStudentRatings.sessionId, ids))),
+        db.select({ sessionId: teacherStudentRatings.sessionId, stars: teacherStudentRatings.stars, comment: teacherStudentRatings.comment })
+            .from(teacherStudentRatings)
+            .where(and(eq(teacherStudentRatings.studentId, studentId), inArray(teacherStudentRatings.sessionId, ids))),
     ]);
+    const teacherRatingOf = new Map(teacherRatings.map(r => [r.sessionId, r]));
     const attOf = new Map(attRows.map(r => [r.sessionId, r]));
     const chargeOf = new Map(charges.map(r => [r.sessionId, r.chargeStatus]));
     const ratingOf = new Map(ratings.map(r => [r.sessionId, r]));
@@ -123,7 +129,8 @@ export const getStudentLiveSessions = async (req: Request, res: Response) => {
             chargeStatus: chargeOf.get(s.id) ?? null,
             chargeKind: perSession.get(s.id)?.kind ?? null, // bought | gift | free | unpaid | uncharged
             chargeWhy: perSession.get(s.id)?.why ?? null,
-            teacherRating: r ? Number(r.rating) : null, teacherComment: r?.comment ?? null,
+            studentRating: r ? Number(r.rating) : null, studentComment: r?.comment ?? null,
+            teacherStars: teacherRatingOf.get(s.id)?.stars ?? null, teacherComment: teacherRatingOf.get(s.id)?.comment ?? null,
         };
     }).sort((x, y) => (y.date + y.timeFrom).localeCompare(x.date + x.timeFrom));
 

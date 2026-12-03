@@ -5,6 +5,7 @@ import { SuccessResponse } from "../../utils/response";
 import { BadRequest } from "../../Errors/BadRequest";
 import { NotFound } from "../../Errors/NotFound";
 import { cairoNow } from "../../utils/cairoTime";
+import { assistantScope, riskEntries, PRIORITY_RANK, type Priority } from "../../utils/assistants";
 
 /*
  * Admin → Reports pages (MathPortal design): Students, Courses, Teachers, Rates, Payments, Extra H.W.
@@ -57,17 +58,28 @@ const SESSION_DAY = sql.raw("COALESCE(s.session_date, s.start_date)");
 // ─────────────────────────────────────────────────────────────────────────────
 // GET /admin/reports/students
 // ─────────────────────────────────────────────────────────────────────────────
-export const getStudentsReport = async (_req: Request, res: Response) => {
+export const getStudentsReport = async (req: Request, res: Response) => {
+    // an assistant sees only their own students
+    const mine = await assistantScope(req);
     const students = await rows(sql`
         SELECT st.id, st.first_name AS firstName, st.last_name AS lastName, st.nickname, st.email, st.phone,
                st.parent_phone AS parentPhone, st.is_verified AS isVerified,
                st.live_balance AS liveBalance, st.exam_balance AS examBalance, st.question_balance AS questionBalance,
                c.name AS categoryName, g.name AS gradeName,
-               COALESCE(w.balance, 0) AS wallet
+               COALESCE(w.balance, 0) AS wallet,
+               st.assistant_id AS assistantId, ad.name AS assistantName
         FROM student st
         LEFT JOIN category c ON c.id = st.category
         LEFT JOIN grade g ON g.id = st.grade
-        LEFT JOIN wallet w ON w.studentId = st.id`);
+        LEFT JOIN wallet w ON w.studentId = st.id
+        LEFT JOIN admins ad ON ad.id = st.assistant_id
+        ${mine ? sql`WHERE st.assistant_id = ${mine}` : sql``}`);
+    // risk zone: the highest priority of each student at risk
+    const riskOf = new Map<string, Priority>();
+    (await riskEntries(students.map((s) => s.id))).forEach((r) => {
+        const cur = riskOf.get(r.studentId);
+        if (!cur || PRIORITY_RANK[r.priority] < PRIORITY_RANK[cur]) riskOf.set(r.studentId, r.priority);
+    });
 
     const courseRows = await rows(sql`
         SELECT DISTINCT e.studentId, co.name
@@ -135,6 +147,9 @@ export const getStudentsReport = async (_req: Request, res: Response) => {
             lastAttended: a?.lastAttended ?? null,
             // Active = 4+ live sessions left · Low = 1–3 · Empty = 0 (only for students who use live sessions)
             status: !usesLive ? "No live sessions" : live >= 4 ? "Active" : live >= 1 ? "Low" : "Empty",
+            assistantId: s.assistantId ?? null,
+            assistantName: s.assistantName ?? null,
+            risk: riskOf.get(s.id) ?? null, // risk zone priority: high / medium / low, or null
         };
     }).sort((a, b) => a.name.localeCompare(b.name));
 

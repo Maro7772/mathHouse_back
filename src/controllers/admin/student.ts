@@ -1,6 +1,6 @@
 import { Request, Response } from "express";
 import { db } from "../../models/connection";
-import { category, Student, wallet, walletTransaction, grade as gradeTable, courses, chapters, lessons, enrolledItems, prices, packages, paymentMethod, payment, parents, examAttempts, Exams, notes } from "../../models/schema";
+import { category, Student, wallet, walletTransaction, grade as gradeTable, courses, chapters, lessons, enrolledItems, prices, packages, paymentMethod, payment, parents, examAttempts, Exams, notes, admins } from "../../models/schema";
 import { studentAvailabilityPlans, studentAvailabilitySlots } from "../../models/schema/admin/StudentAvailabilityPlan";
 import { groupStudents } from "../../models/schema/admin/Groups";
 import { eq, ne, or, like, isNull, and, inArray, isNotNull, sql, gt, desc } from "drizzle-orm";
@@ -13,7 +13,22 @@ import jwt from "jsonwebtoken";
 import { handleImageUpdate, validateAndSaveLogo, deleteImage } from "../../utils/handleImages";
 
 import { samePhone } from "../../utils/phone";
+import { assistantScope, isAssistant } from "../../utils/assistants";
 const JWT_SECRET = process.env.JWT_SECRET as string;
+
+/** The assistant a student is given: an active assistant's id, or null for none. An assistant can't move a
+ *  student to another assistant. */
+async function readAssistant(req: Request, value: unknown): Promise<string | null> {
+    const id = typeof value === "string" ? value.trim() : "";
+    const mine = await assistantScope(req);
+    if (!id) {
+        if (mine) throw new BadRequest("Only an admin can take a student away from their assistant");
+        return null;
+    }
+    if (mine && id !== mine) throw new BadRequest("Only an admin can give a student to another assistant");
+    if (!(await isAssistant(id))) throw new BadRequest("Choose an assistant from the list");
+    return id;
+}
 
 export const createStudent = async (req: Request, res: Response) => {
     const {
@@ -27,6 +42,7 @@ export const createStudent = async (req: Request, res: Response) => {
         grade,
         parentphone,
         avatar,
+        assistantId,
     } = req.body;
 
     if (!firstname || !lastname || !nickname || !email || !password || !phone || !categoryId || !grade) {
@@ -64,6 +80,8 @@ export const createStudent = async (req: Request, res: Response) => {
         throw new BadRequest("grade not found or does not belong to the selected category");
     }
 
+    const assistant = await readAssistant(req, assistantId);
+
     const hashedPassword = await bcrypt.hash(password, 10);
     const id = uuidv4();
     const imgUrl = avatar ? await validateAndSaveLogo(req, avatar, "students") : null;
@@ -80,7 +98,8 @@ export const createStudent = async (req: Request, res: Response) => {
             grade,
             parentphone,
             isVerified: true,
-            avatar: imgUrl
+            avatar: imgUrl,
+            assistantId: assistant ?? null,
         });
 
         await tx.insert(wallet).values({
@@ -118,10 +137,13 @@ export const getAllStudents = async (req: Request, res: Response) => {
         .leftJoin(category, eq(Student.category, category.id))
         .leftJoin(gradeTable, eq(Student.grade, gradeTable.id));
 
-    // Search
+    // an assistant sees only their own students
+    const mine = await assistantScope(req);
+    const conds: any[] = [];
+    if (mine) conds.push(eq(Student.assistantId, mine));
     if (search) {
         const searchTerm = `%${search}%`;
-        query = query.where(
+        conds.push(
             or(
                 like(Student.firstname, searchTerm),
                 like(Student.lastname, searchTerm),
@@ -129,8 +151,9 @@ export const getAllStudents = async (req: Request, res: Response) => {
                 like(Student.email, searchTerm),
                 like(Student.phone, searchTerm)
             )
-        ) as any;
+        );
     }
+    if (conds.length) query = query.where(and(...conds)) as any;
 
     const students = await query.limit(Number(limit)).offset(offset);
 
@@ -178,6 +201,8 @@ export const getStudentById = async (req: Request, res: Response) => {
                 nameAr: gradeTable.nameAr,
             },
             parentphone: Student.parentphone,
+            assistantId: Student.assistantId,
+            assistantName: admins.name,
             wallet: {
                 walletId: wallet.id,
                 balance: wallet.balance,
@@ -187,6 +212,7 @@ export const getStudentById = async (req: Request, res: Response) => {
         .leftJoin(category, eq(Student.category, category.id))
         .leftJoin(gradeTable, eq(Student.grade, gradeTable.id))
         .leftJoin(wallet, eq(Student.id, wallet.studentId))
+        .leftJoin(admins, eq(admins.id, Student.assistantId))
         .where(eq(Student.id, id));
 
     if (!student) {
@@ -381,7 +407,8 @@ export const updateStudent = async (req: Request, res: Response) => {
         grade,
         parentphone,
         password,
-        avatar
+        avatar,
+        assistantId,
     } = req.body;
 
     if (!id) {
@@ -450,6 +477,9 @@ export const updateStudent = async (req: Request, res: Response) => {
     if (avatar) updateData.avatar = ImgUrl;
     if (grade) updateData.grade = grade;
     if (parentphone) updateData.parentphone = parentphone;
+
+    // the student's assistant: a new one, none ("" / null), or unchanged (not sent)
+    if (assistantId !== undefined) updateData.assistantId = (await readAssistant(req, assistantId)) ?? null;
 
     if (password) {
         updateData.password = await bcrypt.hash(password, 10);

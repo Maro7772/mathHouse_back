@@ -1,5 +1,7 @@
 import { Router } from "express";
 import notificationsRouter from "./portal";
+import { getCoach } from "../../controllers/user/coach";
+import { catchAsync } from "../../utils/catchAsync";
 import studentauthRoutr from "./studentauth";
 import profileRouter from "./profile";
 import walletRouter from "./wallet";
@@ -51,5 +53,7 @@ router.use("/promo-codes", promoCodesRouter)
 router.use("/notes", notesRouter)
 router.use("/currencies", currencyRouter)
 router.use("/notifications", notificationsRouter)
+// what the student should know or do now (toasts, "For you" on Home, the bell)
+router.get("/coach", catchAsync(getCoach))
 export default router
 

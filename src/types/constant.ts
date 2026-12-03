@@ -28,6 +28,8 @@ export const MODULES = [
     "students",
     "teachers",
     "parents",
+    "assistants",   // Users → Assistants (admins manage assistants and see every assistant's students)
+    "my_students",  // the assistant's own page: their students' progress and the risk zone
 
     // ── Classes & scheduling ──────────────────────────────────────
     "groups",
