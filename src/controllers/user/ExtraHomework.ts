@@ -1,6 +1,6 @@
 import { Request, Response } from "express";
 import { db } from "../../models/connection";
-import { extraHomework, extraHomeworkStudents } from "../../models/schema";
+import { extraHomework, extraHomeworkStudents, lessons } from "../../models/schema";
 import { eq, desc, and } from "drizzle-orm";
 import { SuccessResponse } from "../../utils/response";
 import { NotFound } from "../../Errors/NotFound";
@@ -39,9 +39,14 @@ export const getMyExtraHomework = async (req: Request, res: Response) => {
             feedback: extraHomeworkStudents.feedback,
             reviewedAt: extraHomeworkStudents.reviewedAt,
             createdAt: extraHomeworkStudents.createdAt,
+            // the lesson it's on (Reports shows it on that lesson's row, after the lesson's quizzes: Quiz 3, Quiz 4 …)
+            lessonId: extraHomework.lessonId,
+            lessonName: lessons.name,
+            courseId: lessons.courseId,
         })
         .from(extraHomeworkStudents)
         .innerJoin(extraHomework, eq(extraHomeworkStudents.homeworkId, extraHomework.id))
+        .leftJoin(lessons, eq(lessons.id, extraHomework.lessonId))
         .where(and(...conditions))
         .orderBy(desc(extraHomeworkStudents.createdAt));
 
