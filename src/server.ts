@@ -89,6 +89,10 @@ app.use((req, res, next) => {
 
 app.use(errorHandler);
 
+// Uploads of big files (PDFs, PowerPoints, a course folder from the PC) on a slow connection can take longer than
+// Node's default 5 minutes for one request: allow up to 30 minutes.
+httpServer.requestTimeout = 30 * 60 * 1000;
+
 httpServer.listen(3000, () => {
   console.log("Server is running on http://localhost:3000");
   startCurrencyCron();

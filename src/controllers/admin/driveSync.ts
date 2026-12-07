@@ -122,11 +122,12 @@ type Q = { label: string; image: DFile | null; answerImage: DFile | null; video:
 type Idea = { name: string; pdf: DFile | null; video: DFile | null };
 type Content = { lessonPdf: DFile | null; answersPdf: DFile | null; ideas: Idea[]; questions: Q[]; skipped: { name: string; why: string }[] };
 
-const readyVideo = (v: DFile | undefined | null) => (v && v.bunnyGuid && v.status === "ready" ? v : null);
+/** a video that can be linked: ready, or sent and being processed by the video library (students can watch it once ready) */
+const readyVideo = (v: DFile | undefined | null) => (v && v.bunnyGuid && ["ready", "processing", "uploaded"].includes(v.status) ? v : null);
 
 function readLesson(folder: DFolder): Content {
     const c: Content = { lessonPdf: null, answersPdf: null, ideas: [], questions: [], skipped: [] };
-    const skipVideo = (v: DFile) => c.skipped.push({ name: v.title, why: v.status === "failed" ? "video failed to process" : "video still processing" });
+    const skipVideo = (v: DFile) => c.skipped.push({ name: v.title, why: v.status === "failed" ? "video failed to process" : "video upload didn't finish — upload it again" });
 
     for (const p of pdfs(folder)) {
         if (/\b(h\s?w|homework)\b/.test(norm(p.title)) && !isAnswerName(p.title)) {
@@ -556,5 +557,52 @@ export const applyDriveSync = async (req: Request, res: Response) => {
     return SuccessResponse(res, {
         message: parts.length ? `Added to ${course.name}: ${parts.join(", ")}` : `${course.name} already has everything from the Drive`,
         courseId: course.id, createdCourse, added: done,
+    });
+};
+
+// ── "Add to course" as a background job ────────────────────────────────────
+// A big folder (thousands of questions) can take longer than a browser / proxy waits for one answer. So the page
+// starts a job and asks how it's going every few seconds; the work goes on on the server whatever the browser does.
+type SyncJob = { id: string; folderId: string; status: "running" | "done" | "failed"; result?: any; error?: string; startedAt: number; endedAt?: number };
+const jobs = new Map<string, SyncJob>();
+const JOB_KEEP_MS = 60 * 60 * 1000;
+const forgetOldJobs = () => {
+    const now = Date.now();
+    jobs.forEach((j, id) => { if (j.endedAt && now - j.endedAt > JOB_KEEP_MS) jobs.delete(id); });
+};
+
+/** POST /api/admin/courses/drive-sync/apply-job (same body as /apply) → { jobId } at once */
+export const startDriveSyncJob = async (req: Request, res: Response) => {
+    forgetOldJobs();
+    const folderId = String(req.body?.folderId ?? "");
+    if (!folderId) throw new BadRequest("Choose a Drive folder");
+    // the same folder is already being added: follow that job instead of starting a second one
+    const running = [...jobs.values()].find((j) => j.folderId === folderId && j.status === "running");
+    if (running) return SuccessResponse(res, { jobId: running.id, alreadyRunning: true });
+
+    const job: SyncJob = { id: randomUUID(), folderId, status: "running", startedAt: Date.now() };
+    jobs.set(job.id, job);
+    // a copy of what the work needs from the request (the request itself ends now)
+    const body = JSON.parse(JSON.stringify(req.body ?? {}));
+    const user = (req as any).user;
+    const host = req.get("host");
+    const proto = req.get("x-forwarded-proto") || req.protocol;
+    const jobReq: any = { body, user, params: {}, query: {}, protocol: proto, get: (h: string) => (h.toLowerCase() === "host" ? host : h.toLowerCase() === "x-forwarded-proto" ? proto : undefined) };
+    let payload: any;
+    const jobRes: any = { status() { return jobRes; }, json(b: any) { payload = b; return jobRes; } };
+    applyDriveSync(jobReq, jobRes)
+        .then(() => { job.status = "done"; job.result = payload?.data ?? payload; })
+        .catch((err: any) => { job.status = "failed"; job.error = err?.message || "Something went wrong"; console.error("[drive-sync job]", err); })
+        .finally(() => { job.endedAt = Date.now(); });
+    return SuccessResponse(res, { jobId: job.id });
+};
+
+/** GET /api/admin/courses/drive-sync/jobs/:id → { status, result?, error?, seconds } */
+export const getDriveSyncJob = async (req: Request, res: Response) => {
+    const job = jobs.get(String(req.params.id));
+    if (!job) throw new NotFound("This job isn't known (the server may have restarted) — preview again to see what's in the course");
+    return SuccessResponse(res, {
+        status: job.status, result: job.result ?? null, error: job.error ?? null,
+        seconds: Math.round(((job.endedAt ?? Date.now()) - job.startedAt) / 1000),
     });
 };
