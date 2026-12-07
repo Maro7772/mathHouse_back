@@ -16,7 +16,10 @@
 //       <Lesson folder> directly    → lesson in the semester's chapter (or a new one)
 //     Exams/                        → not part of lessons, skipped
 //
-// Preview first, then add: only what isn't in the course yet is added — nothing is changed, moved or deleted.
+// Preview first, then add: only what isn't in the course yet is added — nothing is moved or deleted.
+// Repair: a link whose file was deleted from the Drive (a lesson PDF, an idea's PDF / video, a question's images /
+// video) is replaced by the same file uploaded again — matched by name, or through the old Drive layout
+// (data/drive-history.json) — instead of keeping the dead link or adding the question twice.
 // Lessons are matched by name or by their numbers (chapter / lesson); a lesson PDF already set is kept.
 // Questions come with no correct answer chosen (the Drive has no answer key) — admin sets it later.
 // New chapters and lessons have no teacher and no price yet (prices are set in Store).
@@ -30,6 +33,7 @@ import {
 } from "../../models/schema";
 import { SuccessResponse } from "../../utils/response";
 import { BadRequest, NotFound } from "../../Errors";
+import { driveKey, fileMissing, libraryGuids, oldKeyOf, videoMissing } from "../../utils/driveLinks";
 
 // ── Drive tree ───────────────────────────────────────────────────────────
 type DFile = { id: string; title: string; type: string; status: string; bunnyGuid: string | null; sourceUrl: string | null };
@@ -207,7 +211,7 @@ function readLesson(folder: DFolder): Content {
 }
 
 // ── the plan ─────────────────────────────────────────────────────────────
-type ItemStatus = "new" | "exists" | "fill";
+type ItemStatus = "new" | "exists" | "fill" | "fix";
 type PlanItem = { kind: "lessonPdf" | "answersPdf" | "idea" | "question"; name: string; status: ItemStatus; note?: string; data: any };
 type PlanLesson = { key: string; name: string; id: string | null; matchedTo?: string; items: PlanItem[]; skipped: { name: string; why: string }[] };
 type PlanChapter = { key: string; name: string; id: string | null; lessons: PlanLesson[] };
@@ -218,6 +222,23 @@ async function buildPlan(folderId: string, courseId: string | null) {
     const top = byId.get(folderId);
     if (!top || top.parentId) throw new NotFound("Drive course folder not found");
     await loadFiles(top);
+    // where each file sits under the course folder, to match it with what a deleted file was
+    const keyOfFile = new Map<string, string>();
+    const walkKeys = (f: DFolder, parts: string[]) => {
+        f.files.forEach(x => keyOfFile.set(x.id, `${x.type === "video" ? "v" : "f"}:${driveKey(parts, x.title)}`));
+        f.kids.forEach(k => walkKeys(k, [...parts, k.name]));
+    };
+    walkKeys(top, []);
+    const oldKey = (link: string | null | undefined, kind: "file" | "video") => { const k = oldKeyOf(link, kind); return k ? `${kind === "video" ? "v" : "f"}:${k}` : null; };
+    // links whose file / video is gone
+    const guids = await libraryGuids();
+    const missingCache = new Map<string, boolean>();
+    const goneFile = (u: string | null | undefined) => {
+        if (!u) return false;
+        if (!missingCache.has(u)) missingCache.set(u, fileMissing(u));
+        return missingCache.get(u)!;
+    };
+    const goneVideo = (g: string | null | undefined) => videoMissing(g, guids);
 
     // what the course has now
     const course = courseId ? (await db.select().from(courses).where(eq(courses.id, courseId)))[0] : null;
@@ -228,9 +249,9 @@ async function buildPlan(folderId: string, courseId: string | null) {
     const ls = course ? await db.select({ id: lessons.id, name: lessons.name, chapterId: lessons.chapterId, pdf: lessons.session_pdf, answersPdf: lessons.session_answers_pdf })
         .from(lessons).where(eq(lessons.courseId, course.id)) : [];
     const lessonIds = ls.map(l => l.id);
-    const ideas = lessonIds.length ? await db.select({ lessonId: lessonIdeas.lessonId, idea: lessonIdeas.idea, pdf: lessonIdeas.pdf, guid: lessonIdeas.bunnyGuid })
+    const ideas = lessonIds.length ? await db.select({ id: lessonIdeas.id, lessonId: lessonIdeas.lessonId, idea: lessonIdeas.idea, pdf: lessonIdeas.pdf, guid: lessonIdeas.bunnyGuid })
         .from(lessonIdeas).where(inArray(lessonIdeas.lessonId, lessonIds)) : [];
-    const qs = lessonIds.length ? await db.select({ lessonId: questions.lessonId, image: questions.image, aImage: questionAnswers.image, aVideo: questionAnswers.video })
+    const qs = lessonIds.length ? await db.select({ id: questions.id, lessonId: questions.lessonId, image: questions.image, answerId: questionAnswers.id, aImage: questionAnswers.image, aVideo: questionAnswers.video })
         .from(questions).leftJoin(questionAnswers, eq(questionAnswers.questionId, questions.id)).where(inArray(questions.lessonId, lessonIds)) : [];
     const chapterOf = new Map(chs.map(c => [c.id, c]));
     const hasSemesters = sems.length > 0;
@@ -301,35 +322,90 @@ async function buildPlan(folderId: string, courseId: string | null) {
     const qPaths = new Set(qs.flatMap(q => [q.image, q.aImage]).filter(Boolean).map(urlPath));
     const qVideos = new Set(qs.filter(q => q.aVideo).map(q => q.aVideo!));
 
+    // what a deleted file was in the old Drive → the idea / question that showed it
+    const ideaByOldKey = new Map<string, typeof ideas[number]>();
+    ideas.forEach(x => [oldKey(x.pdf, "file"), oldKey(x.guid, "video")].forEach(k => { if (k && !ideaByOldKey.has(k)) ideaByOldKey.set(k, x); }));
+    const qByOldKey = new Map<string, typeof qs[number]>();
+    qs.forEach(x => [oldKey(x.image, "file"), oldKey(x.aImage, "file"), oldKey(x.aVideo, "video")].forEach(k => { if (k && !qByOldKey.has(k)) qByOldKey.set(k, x); }));
+    const keyOf = (f: DFile | null) => (f ? keyOfFile.get(f.id) ?? null : null);
+    const matchedQs = new Set<string>(); // existing questions a Drive question was matched to
+    let repaired = 0; // links the plan repairs
+
     const lessonItems = (lessonId: string | null, content: Content): PlanItem[] => {
         const l = lessonId ? ls.find(x => x.id === lessonId) : null;
         const myIdeas = ideas.filter(i => i.lessonId === lessonId);
         const items: PlanItem[] = [];
         if (content.lessonPdf) {
             const same = l?.pdf && urlPath(l.pdf) === urlPath(content.lessonPdf.sourceUrl);
-            items.push({ kind: "lessonPdf", name: content.lessonPdf.title, status: !l ? "new" : l.pdf ? "exists" : "fill",
-                note: l?.pdf && !same ? "the lesson already has a PDF — kept" : undefined, data: { url: content.lessonPdf.sourceUrl } });
+            const broken = !same && goneFile(l?.pdf);
+            if (broken) repaired++;
+            items.push({ kind: "lessonPdf", name: content.lessonPdf.title, status: !l ? "new" : l.pdf && !broken ? "exists" : "fill",
+                note: broken ? "the lesson's PDF was deleted — this one takes its place" : l?.pdf && !same ? "the lesson already has a PDF — kept" : undefined,
+                data: { url: content.lessonPdf.sourceUrl } });
         }
         if (content.answersPdf) {
-            items.push({ kind: "answersPdf", name: content.answersPdf.title, status: !l ? "new" : l.answersPdf ? "exists" : "fill",
-                note: l?.answersPdf && urlPath(l.answersPdf) !== urlPath(content.answersPdf.sourceUrl) ? "the lesson already has an answers PDF — kept" : undefined,
+            const same = l?.answersPdf && urlPath(l.answersPdf) === urlPath(content.answersPdf.sourceUrl);
+            const broken = !same && goneFile(l?.answersPdf);
+            if (broken) repaired++;
+            items.push({ kind: "answersPdf", name: content.answersPdf.title, status: !l ? "new" : l.answersPdf && !broken ? "exists" : "fill",
+                note: broken ? "the lesson's answers PDF was deleted — this one takes its place" : l?.answersPdf && !same ? "the lesson already has an answers PDF — kept" : undefined,
                 data: { url: content.answersPdf.sourceUrl } });
         }
         for (const i of content.ideas) {
-            // the same Drive file in any lesson of the course, or an idea of this name in this lesson
-            const there = (i.pdf && ideaPdfs.has(urlPath(i.pdf.sourceUrl))) || (i.video && ideaGuids.has(i.video.bunnyGuid!))
-                || myIdeas.some(x => norm(x.idea) === norm(i.name));
-            items.push({ kind: "idea", name: i.name, status: there ? "exists" : "new",
-                note: [i.pdf && "PDF", i.video && "video"].filter(Boolean).join(" + "),
-                data: { name: i.name.slice(0, 255), pdf: i.pdf?.sourceUrl ?? null, guid: i.video?.bunnyGuid ?? null } });
+            const data = { name: i.name.slice(0, 255), pdf: i.pdf?.sourceUrl ?? null, guid: i.video?.bunnyGuid ?? null };
+            const kind = [i.pdf && "PDF", i.video && "video"].filter(Boolean).join(" + ");
+            // the same Drive file in any lesson of the course
+            if ((i.pdf && ideaPdfs.has(urlPath(i.pdf.sourceUrl))) || (i.video && ideaGuids.has(i.video.bunnyGuid!))) {
+                items.push({ kind: "idea", name: i.name, status: "exists", note: kind, data });
+                continue;
+            }
+            // the idea that showed this file before it was deleted, or an idea of this name in this lesson
+            const old = (keyOf(i.pdf) && ideaByOldKey.get(keyOf(i.pdf)!)) || (keyOf(i.video) && ideaByOldKey.get(keyOf(i.video)!))
+                || myIdeas.find(x => norm(x.idea) === norm(i.name));
+            if (!old) {
+                items.push({ kind: "idea", name: i.name, status: "new", note: kind, data });
+                continue;
+            }
+            const fix: { pdf?: string; guid?: string } = {};
+            if (i.pdf?.sourceUrl && old.pdf && goneFile(old.pdf)) fix.pdf = i.pdf.sourceUrl;
+            if (i.video?.bunnyGuid && old.guid && goneVideo(old.guid)) fix.guid = i.video.bunnyGuid;
+            const n = Object.keys(fix).length;
+            repaired += n;
+            items.push({ kind: "idea", name: i.name, status: n ? "fix" : "exists",
+                note: n ? `its ${[fix.pdf && "PDF", fix.guid && "video"].filter(Boolean).join(" and ")} was deleted — replaced with this one` : kind,
+                data: { ...data, ideaId: old.id, fix } });
         }
         for (const q of content.questions) {
+            const data = { image: q.image?.sourceUrl ?? null, answerImage: q.answerImage?.sourceUrl ?? null, video: q.video?.bunnyGuid ?? null };
+            const what = [q.image ? "question image" : "no question image", q.answerImage && "solution image", q.video && "solution video"].filter(Boolean).join(" · ");
             const paths = [q.image?.sourceUrl, q.answerImage?.sourceUrl].filter(Boolean).map(urlPath);
             // the same Drive image or video on any question of the course
-            const there = paths.some(x => qPaths.has(x)) || (q.video && qVideos.has(q.video.bunnyGuid!));
-            items.push({ kind: "question", name: q.label, status: there ? "exists" : "new",
-                note: [q.image ? "question image" : "no question image", q.answerImage && "solution image", q.video && "solution video"].filter(Boolean).join(" · "),
-                data: { image: q.image?.sourceUrl ?? null, answerImage: q.answerImage?.sourceUrl ?? null, video: q.video?.bunnyGuid ?? null } });
+            if (paths.some(x => qPaths.has(x)) || (q.video && qVideos.has(q.video.bunnyGuid!))) {
+                items.push({ kind: "question", name: q.label, status: "exists", note: what, data });
+                continue;
+            }
+            // the question that showed these files before they were deleted
+            const old = [keyOf(q.image), keyOf(q.answerImage), keyOf(q.video)].map(k => (k ? qByOldKey.get(k) : undefined)).find(Boolean);
+            if (!old) {
+                items.push({ kind: "question", name: q.label, status: "new", note: what, data });
+                continue;
+            }
+            matchedQs.add(old.id);
+            const fix: { image?: string; answerImage?: string; video?: string } = {};
+            if (data.image && old.image && goneFile(old.image)) fix.image = data.image;
+            if (data.answerImage && old.aImage && goneFile(old.aImage)) fix.answerImage = data.answerImage;
+            if (data.video && old.aVideo && goneVideo(old.aVideo)) fix.video = data.video;
+            const n = Object.keys(fix).length;
+            repaired += n;
+            items.push({ kind: "question", name: q.label, status: n ? "fix" : "exists",
+                note: n ? `its ${[fix.image && "question image", fix.answerImage && "solution image", fix.video && "solution video"].filter(Boolean).join(", ")} was deleted — replaced` : what,
+                data: { ...data, questionId: old.id, answerId: old.answerId ?? null, fix } });
+        }
+        // questions of this lesson that show deleted files and that nothing here matched (the new ones may repeat them)
+        if (l) {
+            const lost = new Set(qs.filter(x => x.lessonId === l.id && !matchedQs.has(x.id)
+                && (goneFile(x.image) || goneFile(x.aImage) || goneVideo(x.aVideo))).map(x => x.id)).size;
+            if (lost) content.skipped.push({ name: `${lost} existing question${lost === 1 ? "" : "s"}`, why: "show deleted files and couldn't be matched to this folder — check them (new questions here may repeat them)" });
         }
         return items;
     };
@@ -398,6 +474,11 @@ async function buildPlan(folderId: string, courseId: string | null) {
         pdfs: all.filter(i => (i.kind === "lessonPdf" || i.kind === "answersPdf") && i.status !== "exists").length,
         alreadyThere: all.filter(i => i.status === "exists").length,
         skipped: skipped.length + lessonsAll.reduce((n, l) => n + l.skipped.length, 0),
+        // links to deleted files: repaired by this sync, and still broken in the course after it
+        repaired,
+        brokenLeft: Math.max(0, ls.reduce((n, l) => n + Number(goneFile(l.pdf)) + Number(goneFile(l.answersPdf)), 0)
+            + ideas.reduce((n, x) => n + Number(goneFile(x.pdf)) + Number(goneVideo(x.guid)), 0)
+            + qs.reduce((n, x) => n + Number(goneFile(x.image)) + Number(goneFile(x.aImage)) + Number(goneVideo(x.aVideo)), 0) - repaired),
     };
     return { folder: { id: top.id, name: top.name }, course: course ? { id: course.id, name: course.name, categoryId: course.categoryId } : null, hasSemesters, plan: result, skipped, summary };
 }
@@ -459,7 +540,7 @@ export const applyDriveSync = async (req: Request, res: Response) => {
     p.plan.forEach(s => s.chapters.forEach(c => { c.lessons = c.lessons.filter(l => !leaveOut.has(l.key)); }));
     p.plan.forEach(s => { s.chapters = s.chapters.filter(c => c.lessons.length); });
     p.plan = p.plan.filter(s => s.chapters.length);
-    const done = { semesters: 0, chapters: 0, lessons: 0, pdfs: 0, ideas: 0, questions: 0 };
+    const done = { semesters: 0, chapters: 0, lessons: 0, pdfs: 0, ideas: 0, questions: 0, repaired: 0 };
 
     try {
         await db.transaction(async (tx) => {
@@ -516,6 +597,29 @@ export const applyDriveSync = async (req: Request, res: Response) => {
                             done.ideas += newIdeas.length;
                         }
 
+                        // links to deleted files: the same file uploaded again takes their place
+                        for (const i of l.items.filter(x => x.status === "fix")) {
+                            const fix = i.data.fix ?? {};
+                            if (i.kind === "idea") {
+                                const set: any = {};
+                                if (fix.pdf) set.pdf = fix.pdf;
+                                if (fix.guid) set.bunnyGuid = fix.guid;
+                                if (Object.keys(set).length) await tx.update(lessonIdeas).set(set).where(eq(lessonIdeas.id, i.data.ideaId));
+                            } else if (i.kind === "question") {
+                                if (fix.image) await tx.update(questions).set({ image: fix.image }).where(eq(questions.id, i.data.questionId));
+                                const ans: any = {};
+                                if (fix.answerImage) ans.image = fix.answerImage;
+                                if (fix.video) ans.video = fix.video;
+                                if (Object.keys(ans).length) {
+                                    if (i.data.answerId) await tx.update(questionAnswers).set(ans).where(eq(questionAnswers.id, i.data.answerId));
+                                    else await tx.insert(questionAnswers).values({ id: randomUUID(), questionId: i.data.questionId, ...ans });
+                                }
+                            }
+                            done.repaired += Object.keys(fix).length;
+                        }
+                        // a lesson PDF put in place of a deleted one
+                        done.repaired += l.items.filter(x => (x.kind === "lessonPdf" || x.kind === "answersPdf") && x.status === "fill" && /was deleted/.test(x.note ?? "")).length;
+
                         const newQs = l.items.filter(i => i.kind === "question" && i.status === "new");
                         for (let at = 0; at < newQs.length; at += 200) {
                             const part = newQs.slice(at, at + 200).map(i => ({ id: randomUUID(), i }));
@@ -553,6 +657,7 @@ export const applyDriveSync = async (req: Request, res: Response) => {
         done.pdfs && `${done.pdfs} PDF${done.pdfs === 1 ? "" : "s"}`,
         done.ideas && `${done.ideas} idea${done.ideas === 1 ? "" : "s"}`,
         done.questions && `${done.questions} question${done.questions === 1 ? "" : "s"}`,
+        done.repaired && `${done.repaired} deleted file${done.repaired === 1 ? "" : "s"} replaced`,
     ].filter(Boolean);
     return SuccessResponse(res, {
         message: parts.length ? `Added to ${course.name}: ${parts.join(", ")}` : `${course.name} already has everything from the Drive`,

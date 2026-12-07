@@ -4,6 +4,8 @@ import {
   createFolder,
   deleteFolder,
   deleteDriveFile,
+  getFolderUsage,
+  getFileUsage,
   getDriveContents,
   handleBunnyWebhook, 
   initializeVideoUpload,
@@ -44,6 +46,8 @@ router.post('/folders', authenticated, authorizeRoles('admin', 'driver'), requir
 // a logged-in admin gets a link that works for a few minutes, and the browser downloads it (the link is the permission)
 router.post('/folders/:folderId/download-link', authenticated, authorizeRoles('admin', 'driver'), requireDriveSuperAdmin, createFolderDownloadLink);
 router.get('/folders/:folderId/download', downloadFolder);
+router.get('/folders/:folderId/usage', authenticated, authorizeRoles('admin', 'driver'), requireDriveSuperAdmin, getFolderUsage);
+router.get('/files/:fileId/usage', authenticated, authorizeRoles('admin', 'driver'), requireDriveSuperAdmin, getFileUsage);
 router.delete('/folders/:folderId', authenticated, authorizeRoles('admin', 'driver'), requireDriveSuperAdmin, deleteFolder);
 router.delete('/files/:fileId', authenticated, authorizeRoles('admin', 'driver'), requireDriveSuperAdmin, deleteDriveFile);
 

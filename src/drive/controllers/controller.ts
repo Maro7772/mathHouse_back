@@ -1,5 +1,5 @@
 import { Request, Response } from 'express';
-import { and, asc, eq, isNull, or, desc } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, or, desc } from 'drizzle-orm';
 import path from "path";
 import fs from "fs/promises";
 import { BadRequest } from '../../Errors/BadRequest';
@@ -13,6 +13,47 @@ import {
     generateSecureStreamUrl,
     deleteBunnyVideo
 } from '../services/services';
+import { assetsInUse } from '../../utils/driveLinks';
+
+/** every file in a folder and the folders inside it */
+async function treeAssets(folderId: string) {
+    const ids = [folderId];
+    for (let i = 0; i < ids.length; i++) {
+        const kids = await db.select({ id: driveFolders.id }).from(driveFolders).where(eq(driveFolders.parentFolderId, ids[i]));
+        kids.forEach((k) => ids.push(k.id));
+    }
+    const files: { id: string; type: string; bunnyGuid: string | null; sourceUrl: string | null }[] = [];
+    for (let i = 0; i < ids.length; i += 500) {
+        files.push(...await db.select({ id: driveAssets.id, type: driveAssets.type, bunnyGuid: driveAssets.bunnyGuid, sourceUrl: driveAssets.sourceUrl })
+            .from(driveAssets).where(inArray(driveAssets.folderId, ids.slice(i, i + 500))));
+    }
+    return files;
+}
+
+/** GET /api/drive/folders/:folderId/usage → { files, inUse }: how many of its files courses use (asked before deleting) */
+export const getFolderUsage = async (req: Request, res: Response) => {
+    try {
+        const files = await treeAssets(String(req.params.folderId));
+        const used = await assetsInUse(files);
+        return SuccessResponse(res, { files: files.length, inUse: used.size }, 200);
+    } catch (error) {
+        console.error('[Drive Controller] Error checking folder usage:', error);
+        return res.status(500).json({ success: false, message: 'Internal Server Error' });
+    }
+};
+
+/** GET /api/drive/files/:fileId/usage → { files: 1, inUse: 0 | 1 } */
+export const getFileUsage = async (req: Request, res: Response) => {
+    try {
+        const files = await db.select({ id: driveAssets.id, type: driveAssets.type, bunnyGuid: driveAssets.bunnyGuid, sourceUrl: driveAssets.sourceUrl })
+            .from(driveAssets).where(or(eq(driveAssets.id, String(req.params.fileId)), eq(driveAssets.bunnyGuid, String(req.params.fileId))));
+        const used = await assetsInUse(files);
+        return SuccessResponse(res, { files: files.length, inUse: used.size }, 200);
+    } catch (error) {
+        console.error('[Drive Controller] Error checking file usage:', error);
+        return res.status(500).json({ success: false, message: 'Internal Server Error' });
+    }
+};
 
 export const initializeVideoUpload = async (req: Request, res: Response) => {
     try {
@@ -303,8 +344,10 @@ export const createFolder = async (req: Request, res: Response) => {
         return res.status(500).json({ success: false, message: 'Internal Server Error' });
     }
 };
-// Recursive function to delete a folder and all its nested contents
-const deleteFolderTree = async (folderId: string): Promise<{ deletedFolders: number; deletedFiles: number; }> => {
+// Recursive function to delete a folder and all its nested contents.
+// A file or video a course uses (`keep`) is only taken out of the Drive: the file / video itself stays, so lessons,
+// ideas and questions that show it keep working.
+const deleteFolderTree = async (folderId: string, keep: Set<string>): Promise<{ deletedFolders: number; deletedFiles: number; }> => {
     const files = await db
         .select({
             id: driveAssets.id,
@@ -316,6 +359,7 @@ const deleteFolderTree = async (folderId: string): Promise<{ deletedFolders: num
         .where(eq(driveAssets.folderId, folderId));
 
     for (const file of files) {
+        if (keep.has(file.id)) continue;
         if (file.type === 'video' && file.bunnyGuid) {
             await deleteBunnyVideo(file.bunnyGuid);
         } else if (file.sourceUrl) {
@@ -347,7 +391,7 @@ const deleteFolderTree = async (folderId: string): Promise<{ deletedFolders: num
     let deletedFiles = files.length;
 
     for (const childFolder of childFolders) {
-        const result = await deleteFolderTree(childFolder.id);
+        const result = await deleteFolderTree(childFolder.id, keep);
         deletedFolders += result.deletedFolders;
         deletedFiles += result.deletedFiles;
     }
@@ -386,10 +430,14 @@ export const deleteFolder = async (req: Request, res: Response) => {
             throw new NotFound('Folder not found');
         }
 
-        const deletionSummary = await deleteFolderTree(normalizedFolderId);
+        // files that courses use stay where they are (only their Drive entries go)
+        const keep = await assetsInUse(await treeAssets(normalizedFolderId));
+        const deletionSummary = await deleteFolderTree(normalizedFolderId, keep);
 
         return SuccessResponse(res, {
-            message: 'Folder and all nested contents deleted successfully',
+            message: keep.size
+                ? `Folder deleted. ${keep.size} file${keep.size === 1 ? ' is' : 's are'} used in courses and kept, so students still see ${keep.size === 1 ? 'it' : 'them'}.`
+                : 'Folder and all nested contents deleted successfully',
             folder: {
                 id: folder.id,
                 name: folder.name,
@@ -398,6 +446,7 @@ export const deleteFolder = async (req: Request, res: Response) => {
             summary: {
                 deletedFolders: deletionSummary.deletedFolders,
                 deletedFiles: deletionSummary.deletedFiles,
+                keptInUse: keep.size,
             },
         }, 200);
     } catch (error) {
@@ -571,7 +620,11 @@ export const deleteDriveFile = async (req: Request, res: Response) => {
             throw new NotFound('File not found');
         }
 
-        if (asset.type === 'video' && asset.bunnyGuid) {
+        // a file a course uses only leaves the Drive: the file / video itself stays so students still see it
+        const inUse = (await assetsInUse([asset])).size > 0;
+        if (inUse) {
+            // nothing removed from storage
+        } else if (asset.type === 'video' && asset.bunnyGuid) {
             await deleteBunnyVideo(asset.bunnyGuid);
         } else if (asset.sourceUrl) {
             try {
@@ -591,7 +644,8 @@ export const deleteDriveFile = async (req: Request, res: Response) => {
             .where(eq(driveAssets.id, asset.id));
 
         return SuccessResponse(res, {
-            message: 'File permanently deleted from Drive and Storage',
+            message: inUse ? 'Removed from the Drive. The file is used in a course, so it was kept and students still see it.' : 'File permanently deleted from Drive and Storage',
+            keptInUse: inUse,
             file: {
                 id: asset.id,
                 title: asset.title,
