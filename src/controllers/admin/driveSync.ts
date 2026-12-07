@@ -108,7 +108,9 @@ const isExams = (f: DFolder) => /^(exams?|tests?)$/.test(norm(f.name));
 const isCamp = (f: DFolder) => /\bcamp\b/.test(norm(f.name));
 const isSubjects = (f: DFolder) => /\bsubjects?\b/.test(norm(f.name));
 const images = (f: DFolder) => f.files.filter(x => x.type === "image");
-const pdfs = (f: DFolder) => f.files.filter(x => x.type === "pdf");
+/** PDFs and PowerPoints (a PowerPoint is a "document" in the Drive, used like a PDF) */
+const isSlidesFile = (x: DFile) => x.type === "document" && /\.pptx(\?|#|$)/i.test(x.sourceUrl || "");
+const pdfs = (f: DFolder) => f.files.filter(x => x.type === "pdf" || isSlidesFile(x));
 const videos = (f: DFolder) => f.files.filter(x => x.type === "video");
 const isAnswerName = (t: string) => /\b(solutions?|answers?|sol|ans)\b/.test(norm(t)) || / a$/.test(norm(t));
 /** a folder that is a lesson: it holds files, an Ideas / H.W folder, or question folders (images) */
@@ -139,7 +141,7 @@ function readLesson(folder: DFolder): Content {
         if (readyVideo(v)) c.ideas.push({ name: v.title, pdf: null, video: v }); else skipVideo(v);
     }
     images(folder).forEach(i => c.skipped.push({ name: i.title, why: "image directly in the lesson folder (put question images in a folder)" }));
-    folder.files.filter(x => !["pdf", "video", "image"].includes(x.type)).forEach(x => c.skipped.push({ name: x.title, why: `${x.type} file` }));
+    folder.files.filter(x => !["pdf", "video", "image"].includes(x.type) && !isSlidesFile(x)).forEach(x => c.skipped.push({ name: x.title, why: `${x.type} file` }));
 
     for (const k of folder.kids) {
         if (isIdeas(k)) {
@@ -149,7 +151,7 @@ function readLesson(folder: DFolder): Content {
                 if (f.type === "video" && !readyVideo(f)) { skipVideo(f); continue; }
                 const key = norm(f.title);
                 const idea = byName.get(key) ?? { name: f.title, pdf: null, video: null };
-                if (f.type === "pdf" && !idea.pdf) idea.pdf = f;
+                if (f.type !== "video" && !idea.pdf) idea.pdf = f; // a PDF or a PowerPoint
                 if (f.type === "video" && !idea.video) idea.video = f;
                 byName.set(key, idea);
             }

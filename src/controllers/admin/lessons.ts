@@ -498,7 +498,7 @@ export const createLessonIdea = async (req: Request, res: Response) => {
 
     // Handle PDF: base64 upload OR external link
     let pdfUrl = pdf;
-    if (pdf && pdf.startsWith("data:application/pdf;base64,")) {
+    if (pdf && /^data:[^;,]*;base64,/.test(pdf)) {
         const { validateAndSavePdf } = await import("../../utils/handleImages");
         pdfUrl = await validateAndSavePdf(req, pdf, "ideas");
     }
@@ -581,7 +581,7 @@ export const updateLessonIdea = async (req: Request, res: Response) => {
 
     // Handle PDF: base64 upload OR external link
     let pdfUrl = pdf !== undefined ? pdf : existingIdea.pdf;
-    if (pdf && pdf.startsWith("data:application/pdf;base64,")) {
+    if (pdf && /^data:[^;,]*;base64,/.test(pdf)) {
         const { validateAndSavePdf, deleteImage } = await import("../../utils/handleImages");
         pdfUrl = await validateAndSavePdf(req, pdf, "ideas");
         // delete old pdf if it was a local upload

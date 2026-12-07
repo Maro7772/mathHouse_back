@@ -3,6 +3,7 @@ import fs from "fs/promises";
 import { Request } from "express";
 import { BadRequest } from "../Errors/BadRequest";
 import { BASE64_IMAGE_REGEX } from "../types/constant";
+import { documentExt } from "./documents";
 
 export async function saveBase64Image(
   base64: string,
@@ -51,17 +52,30 @@ export const validateAndSaveLogo = async (req: Request, logo: string, folder: st
   }
 };
 
+/** A base64 data URL of a PDF or a PowerPoint (.pptx), saved as it is (.pdf / .pptx). */
 export const validateAndSavePdf = async (req: Request, file: string, folder: string): Promise<string> => {
-  if (!file.match(/^data:application\/pdf;base64,/)) {
-    throw new BadRequest("Invalid file format. Must be a base64 encoded PDF");
+  const m = typeof file === "string" ? file.match(/^data:([^;,]*);base64,(.+)$/s) : null;
+  if (!m) {
+    throw new BadRequest("Invalid file format. Must be a PDF or a PowerPoint (PPTX) file");
   }
+  const buf = Buffer.from(m[2], "base64");
+  const ext = documentExt(buf, m[1]); // PDF or PowerPoint; anything else refused
   try {
-    const savedUrl = await saveBase64Image(file, req, folder);
-    return savedUrl;
+    return await saveBuffer(buf, ext, req, folder);
   } catch (error: any) {
     throw new BadRequest(`Failed to save pdf: ${error.message}`);
   }
 };
+
+/** Save bytes under uploads/<folder> and return the public URL. */
+export async function saveBuffer(buffer: Buffer, ext: string, req: Request, folder: string): Promise<string> {
+  const fileName = `${Date.now()}-${Math.round(Math.random() * 1e9)}.${ext.replace(/[^a-zA-Z0-9]/g, "") || "bin"}`;
+  const uploadsDir = path.join(path.resolve(__dirname, "../../"), "uploads", folder);
+  await fs.mkdir(uploadsDir, { recursive: true });
+  await fs.writeFile(path.join(uploadsDir, fileName), buffer);
+  const protocol = req.get("x-forwarded-proto") || req.protocol || "https";
+  return `${protocol}://${req.get("host")}/uploads/${folder}/${fileName}`;
+}
 
 export const deleteImage = async (image: string) => {
   if (image.includes("data:image") || image.length > 2000) {

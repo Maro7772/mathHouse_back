@@ -96,7 +96,7 @@ export const createExtraHomework = async (req: Request, res: Response) => {
 
     let pdfUrl: string | null = null;
     if (pdf) {
-        if (pdf.startsWith("data:application/pdf;base64,")) {
+        if (/^data:[^;,]*;base64,/.test(pdf)) {
             pdfUrl = await validateAndSavePdf(req, pdf, "extra_homework");
         } else if (pdf.startsWith("http")) {
             pdfUrl = pdf;
@@ -375,7 +375,7 @@ export const updateExtraHomework = async (req: Request, res: Response) => {
         if (pdf === null || pdf === "") {
             if (existing.pdfUrl) await deleteImage(existing.pdfUrl);
             updateData.pdfUrl = null;
-        } else if (pdf.startsWith("data:application/pdf;base64,")) {
+        } else if (/^data:[^;,]*;base64,/.test(pdf)) {
             if (existing.pdfUrl) await deleteImage(existing.pdfUrl);
             updateData.pdfUrl = await validateAndSavePdf(req, pdf, "extra_homework");
         } else if (pdf.startsWith("http")) {

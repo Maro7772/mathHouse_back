@@ -18,7 +18,7 @@ import multer from 'multer';
 
 const upload = multer({
     storage: multer.memoryStorage(),
-    limits: { fileSize: 50 * 1024 * 1024 }, // 50MB limit for general files
+    limits: { fileSize: 100 * 1024 * 1024 }, // 100 MB (PowerPoints with pictures are big)
 });
 
 const router = Router();

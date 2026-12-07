@@ -95,27 +95,29 @@ export const uploadDriveFile = async (req: Request, res: Response) => {
         }
 
         const ext = path.extname(file.originalname).toLowerCase().replace(/[^a-z0-9.]/g, '');
-        const fileName = `${Date.now()}-${Math.round(Math.random() * 1e9)}${ext}`;
         const rootDir = path.resolve(__dirname, "../../../");
         const uploadsDir = path.join(rootDir, "uploads", "drive");
-
         await fs.mkdir(uploadsDir, { recursive: true });
-        await fs.writeFile(path.join(uploadsDir, fileName), file.buffer);
-
         const protocol = req.get("x-forwarded-proto") || req.protocol || "https";
-        const sourceUrl = `${protocol}://${req.get("host")}/uploads/drive/${fileName}`;
+        const urlOf = (name: string) => `${protocol}://${req.get("host")}/uploads/drive/${name}`;
+
+        const fileName = `${Date.now()}-${Math.round(Math.random() * 1e9)}${ext}`;
+        await fs.writeFile(path.join(uploadsDir, fileName), file.buffer);
+        const sourceUrl = urlOf(fileName);
 
         let type: 'image' | 'pdf' | 'document' | 'other' = 'other';
         if (ext.match(/\.(jpg|jpeg|png|gif|webp)$/)) {
             type = 'image';
         } else if (ext === '.pdf') {
             type = 'pdf';
-        } else if (ext.match(/\.(doc|docx|txt)$/)) {
+        } else if (ext.match(/\.(doc|docx|txt|pptx)$/)) {
+            // a PowerPoint is a "document"; the Drive pickers show it together with the PDFs
             type = 'document';
         }
 
+        const shownTitle = title ? title : file.originalname;
         await db.insert(driveAssets).values({
-            title: title ? title : file.originalname,
+            title: shownTitle,
             type: type as any,
             status: 'ready',
             folderId: folderId || null,

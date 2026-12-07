@@ -136,7 +136,7 @@ export const submitExtraHomework = async (req: Request, res: Response) => {
     }
 
     let submittedPdfUrl: string;
-    if (pdf.startsWith("data:application/pdf;base64,")) {
+    if (/^data:[^;,]*;base64,/.test(pdf)) {
         if (assignment.submittedPdf) {
             await deleteImage(assignment.submittedPdf);
         }
@@ -144,7 +144,7 @@ export const submitExtraHomework = async (req: Request, res: Response) => {
     } else if (pdf.startsWith("http")) {
         submittedPdfUrl = pdf;
     } else {
-        throw new BadRequest("Invalid PDF format. Must be base64-encoded PDF or valid URL");
+        throw new BadRequest("Invalid file. Send a PDF or a PowerPoint (PPTX) file");
     }
 
     await db

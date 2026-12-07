@@ -58,8 +58,9 @@ app.use(
 // app.use(apiLimiter);
 
 app.use(cookieParser());
-app.use(express.json({ limit: "20mb" }));
-app.use(express.urlencoded({ extended: true, limit: "20mb" }));
+// 60 MB: PowerPoint files (sent as base64) are often bigger than 20 MB
+app.use(express.json({ limit: "60mb" }));
+app.use(express.urlencoded({ extended: true, limit: "60mb" }));
 
 // Data Sanitization against XSS
 app.use(sanitizeRequest);
