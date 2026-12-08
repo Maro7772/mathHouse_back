@@ -65,8 +65,8 @@ const lessonDetailedQuery = () =>
 export const createLesson = async (req: Request, res: Response) => {
     const { name, chapterId, description, image, teacherId, preRequisition, whatYouGain, pricePlans, session_pdf, session_answers_pdf } = req.body;
 
-    if (!name || !chapterId || !teacherId) {
-        throw new BadRequest("Name, Chapter ID, and Teacher ID are required");
+    if (!name || !chapterId) {
+        throw new BadRequest("Name and Chapter ID are required");
     }
 
     // validation of price plans
@@ -92,10 +92,12 @@ export const createLesson = async (req: Request, res: Response) => {
     const courseId = existingChapter.courseId;
     const categoryId = existingChapter.categoryId;
 
-    // Validate teacher
-    const [existingTeacher] = await db.select().from(teachers).where(eq(teachers.id, teacherId));
-    if (!existingTeacher) {
-        throw new NotFound("Teacher not found");
+    // Validate teacher (optional)
+    if (teacherId) {
+        const [existingTeacher] = await db.select().from(teachers).where(eq(teachers.id, teacherId));
+        if (!existingTeacher) {
+            throw new NotFound("Teacher not found");
+        }
     }
 
     // Check for duplicate name within the same chapter
@@ -130,7 +132,7 @@ export const createLesson = async (req: Request, res: Response) => {
             chapterId,
             courseId,
             categoryId,
-            teacherId,
+            teacherId: teacherId || null,
             description,
             image: imageURL,
             session_pdf: sessionPdfUrl,
@@ -355,7 +357,7 @@ export const updateLesson = async (req: Request, res: Response) => {
             chapterId: chapterId ?? existingLesson.chapterId,
             courseId,
             categoryId,
-            teacherId: teacherId ?? existingLesson.teacherId,
+            teacherId: teacherId === undefined ? existingLesson.teacherId : teacherId || null, // "" or null = no teacher
             description: description !== undefined ? description : existingLesson.description,
             image: updatedImage ?? existingLesson.image,
             preRequisition: preRequisition !== undefined ? preRequisition : existingLesson.preRequisition,

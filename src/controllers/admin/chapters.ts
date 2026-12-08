@@ -53,8 +53,8 @@ const chapterDetailedQuery = () =>
 
 export const createChapter = async (req: Request, res: Response) => {
     const { name, courseId, semesterId, description, image, teacherId, preRequisition, whatYouGain, pricePlans } = req.body;
-    if (!name || !courseId || !teacherId) {
-        throw new BadRequest("Name, Course ID, Teacher ID are required");
+    if (!name || !courseId) {
+        throw new BadRequest("Name and Course ID are required");
     }
     // validation of price plans
     if (!pricePlans || pricePlans.length === 0) {
@@ -82,9 +82,12 @@ export const createChapter = async (req: Request, res: Response) => {
     // Derive categoryId from the course
     const categoryId = existingCourse[0].categoryId;
 
-    const existingTeacher = await db.select().from(teachers).where(eq(teachers.id, teacherId));
-    if (existingTeacher.length === 0) {
-        throw new BadRequest("Teacher not found");
+    // the teacher is optional
+    if (teacherId) {
+        const existingTeacher = await db.select().from(teachers).where(eq(teachers.id, teacherId));
+        if (existingTeacher.length === 0) {
+            throw new BadRequest("Teacher not found");
+        }
     }
 
     if (semesterId) {
@@ -114,7 +117,7 @@ export const createChapter = async (req: Request, res: Response) => {
             courseId,
             semesterId,
             categoryId,
-            teacherId,
+            teacherId: teacherId || null,
             preRequisition,
             whatYouGain,
             description,
@@ -323,7 +326,7 @@ export const updateChapter = async (req: Request, res: Response) => {
             courseId: courseId ?? existingChapter.courseId,
             semesterId: updatedSemesterId,
             categoryId,
-            teacherId: teacherId ?? existingChapter.teacherId,
+            teacherId: teacherId === undefined ? existingChapter.teacherId : teacherId || null, // "" or null = no teacher
             description: description !== undefined ? description : existingChapter.description,
             image: updatedImage ?? existingChapter.image,
             preRequisition: preRequisition !== undefined ? preRequisition : existingChapter.preRequisition,

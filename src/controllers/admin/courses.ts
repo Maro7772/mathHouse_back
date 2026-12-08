@@ -232,7 +232,8 @@ export const updateCourse = async (req: Request, res: Response) => {
 
         // Update Teachers
         if (teacherIds) {
-            const existingTeachers = await db.select().from(teachers).where(inArray(teachers.id, teacherIds));
+            // an empty list = the course has no teachers (they're optional)
+            const existingTeachers = teacherIds.length ? await db.select().from(teachers).where(inArray(teachers.id, teacherIds)) : [];
             if (existingTeachers.length !== teacherIds.length) {
                 throw new BadRequest("One or more teachers not found");
             }
