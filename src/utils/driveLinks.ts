@@ -32,28 +32,38 @@ export const fileMissing = (url: string | null | undefined) => {
 };
 
 // ── the video library ─────────────────────────────────────────────────────
-let lib: { at: number; guids: Set<string> } | null = null;
-/** every video id in the library (kept 5 minutes); null if the library can't be asked (then nothing counts as gone) */
-export async function libraryGuids(): Promise<Set<string> | null> {
-    if (lib && Date.now() - lib.at < 5 * 60 * 1000) return lib.guids;
+// Bunny's status of a video: 0 created (nothing sent yet), 1 uploaded, 2 processing, 3 transcoding, 4 finished,
+// 5 error, 6 upload failed
+let lib: { at: number; guids: Set<string>; status: Map<string, number> } | null = null;
+async function loadLibrary() {
+    if (lib && Date.now() - lib.at < 5 * 60 * 1000) return lib;
     const id = process.env.BUNNY_LIBRARY_ID, key = process.env.BUNNY_API_KEY;
     if (!id || !key) return null;
     try {
         const guids = new Set<string>();
+        const status = new Map<string, number>();
         for (let page = 1; page <= 100; page++) {
             const r = await fetch(`https://video.bunnycdn.com/library/${id}/videos?page=${page}&itemsPerPage=1000`, {
                 headers: { AccessKey: key, Accept: "application/json" },
             });
             if (!r.ok) return null;
             const j: any = await r.json();
-            (j.items ?? []).forEach((v: any) => guids.add(v.guid));
+            (j.items ?? []).forEach((v: any) => { guids.add(v.guid); status.set(v.guid, Number(v.status)); });
             if (!j.items?.length || guids.size >= Number(j.totalItems ?? 0)) break;
         }
-        lib = { at: Date.now(), guids };
-        return guids;
+        lib = { at: Date.now(), guids, status };
+        return lib;
     } catch {
         return null;
     }
+}
+/** every video id in the library (kept 5 minutes); null if the library can't be asked (then nothing counts as gone) */
+export async function libraryGuids(): Promise<Set<string> | null> {
+    return (await loadLibrary())?.guids ?? null;
+}
+/** the library's status of each video (see above); null if the library can't be asked */
+export async function libraryStatus(): Promise<Map<string, number> | null> {
+    return (await loadLibrary())?.status ?? null;
 }
 export const videoMissing = (guid: string | null | undefined, guids: Set<string> | null) => !!guid && !!guids && !guids.has(guid);
 

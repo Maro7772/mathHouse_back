@@ -1,31 +1,24 @@
 // Admin → Courses → "Sync from Drive": what's uploaded to the Drive (admin.mathshouse.net/drive) shows up in the
 // course, in the course's own structure: semesters (Subjects / Camp) → chapters → lessons → lesson PDF, answers PDF,
-// ideas (PDF / video) and questions (question image, solution image, solution video).
+// ideas (PDF / video) and questions (question image + answers: solution image / video, one per method).
 //
-// Drive layout read (missing levels are filled in):
-//   <Course folder>                 → the course (ACT II ↔ ACT 2, EST I ↔ EST 1 …) or a new one
-//     Subjects/ · Camp/             → the course's Subjects / Camp semester (folders outside them → Subjects)
-//       <Chapter folder>/           → chapter ("Ch 1", "Chapter 1 : …" are the same chapter)
-//         <Lesson folder>/          → lesson ("Ch 1 L 1 …", "Lecture 01 - …", "L01_…", "First Lecture")
-//           *.pdf                   → lesson PDF ("solution"/"answer" in the name → answers PDF)
-//           *.mp4                   → an idea with that video
-//           Ideas/                  → ideas (one per file, a PDF and video with the same name are one idea; or one per folder)
-//           H.W …/  (HW + Solutions sub-folders) → questions, paired by number: question image + solution image
-//           <any folder with images> → one question: question image, solution image, solution video
-//           <any folder with PDF/video only> → one idea
-//       <Lesson folder> directly    → lesson in the semester's chapter (or a new one)
-//     Exams/                        → not part of lessons, skipped
+// What a folder is (a chapter, a lesson, an idea, a question, an exam) is read by utils/driveSyncRead.ts — the rules
+// are written down there, from the real course folders (E:\Website Final). They can be tried on a folder on disk:
+//   npx tsx scripts/sync-read-test.ts "E:\Website Final\ACT - Mahmoud" --lessons
 //
 // Preview first, then add: only what isn't in the course yet is added — nothing is moved or deleted.
 // Repair: a link whose file was deleted from the Drive (a lesson PDF, an idea's PDF / video, a question's images /
 // video) is replaced by the same file uploaded again — matched by name, or through the old Drive layout
 // (data/drive-history.json) — instead of keeping the dead link or adding the question twice.
 // Lessons are matched by name or by their numbers (chapter / lesson); a lesson PDF already set is kept.
-// Questions come with no correct answer chosen (the Drive has no answer key) — admin sets it later.
+// Questions come with no correct answer chosen (the Drive has no answer key) — admin sets it later. Their year /
+// month come from the folder name ("16 June 2013 ACT"); a "parallel" folder is a Parallel question.
+// Exams (past papers) go to a chapter "Past Exams": a lesson per paper (its PDF, a question per question folder or
+// per slide), in date order — questions there can be picked for a real exam later.
 // New chapters and lessons have no teacher and no price yet (prices are set in Store).
 import { Request, Response } from "express";
 import { randomUUID } from "crypto";
-import { and, asc, eq, inArray, max, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, max, sql } from "drizzle-orm";
 import { db } from "../../models/connection";
 import {
     courses, semesters, chapters, lessons, lessonIdeas, questions, questionOptions, questionAnswers,
@@ -33,12 +26,12 @@ import {
 } from "../../models/schema";
 import { SuccessResponse } from "../../utils/response";
 import { BadRequest, NotFound } from "../../Errors";
-import { driveKey, fileMissing, libraryGuids, oldKeyOf, videoMissing } from "../../utils/driveLinks";
+import { driveKey, fileMissing, libraryGuids, libraryStatus, oldKeyOf, videoMissing } from "../../utils/driveLinks";
+import {
+    DFile, DFolder, Content, ReadLessonNode, natural, norm, courseKey, numKey, similar, hasAnyFile, readCourse, videoCheck,
+} from "../../utils/driveSyncRead";
 
 // ── Drive tree ───────────────────────────────────────────────────────────
-type DFile = { id: string; title: string; type: string; status: string; bunnyGuid: string | null; sourceUrl: string | null };
-type DFolder = { id: string; name: string; parentId: string | null; kids: DFolder[]; files: DFile[] };
-
 async function loadTree() {
     const rows = await db.select({ id: driveFolders.id, name: driveFolders.name, parentId: driveFolders.parentFolderId }).from(driveFolders);
     const byId = new Map<string, DFolder>(rows.map(r => [r.id, { ...r, name: String(r.name ?? "").trim(), kids: [], files: [] }]));
@@ -70,145 +63,8 @@ async function loadFiles(folder: DFolder) {
     map.forEach(f => f.files.sort((a, b) => natural(a.title, b.title)));
 }
 
-// ── names ─────────────────────────────────────────────────────────────────
-const collator = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
-const natural = (a: string, b: string) => collator.compare(a ?? "", b ?? "");
-const norm = (s: string) => String(s ?? "").toLowerCase().replace(/[_\-.:*()&,/\\]+/g, " ").replace(/\s+-?\s*done\s*$/, "").replace(/\s+/g, " ").trim();
-const ROMAN: Record<string, string> = { i: "1", ii: "2", iii: "3", iv: "4", v: "5" };
-/** "ACT II" → "act2", "Pre-EST" → "preest" */
-const courseKey = (s: string) => norm(s).split(" ").map(w => ROMAN[w] ?? w).join("");
-const ORD: Record<string, number> = {
-    first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: 6, seventh: 7, eighth: 8, ninth: 9, tenth: 10,
-    eleventh: 11, twelfth: 12, "1st": 1, "2nd": 2, "3rd": 3,
-};
-/** Chapter / lesson numbers in a name: "Ch 1 L 3 …" → {ch:1,l:3}; "Lecture 01 - …", "L01_…", "First Lecture" → {l:1} */
-function numKey(name: string): { ch?: number; l?: number } {
-    const n = norm(name);
-    const out: { ch?: number; l?: number } = {};
-    const ch = n.match(/\b(?:ch|chapter)\s*0*(\d+)/);
-    if (ch) out.ch = Number(ch[1]);
-    const l = n.match(/\b(?:l|lesson|lecture|lec)\s*0*(\d+)\b/) || n.match(/\bl0*(\d+)\b/);
-    if (l) out.l = Number(l[1]);
-    else {
-        const o = n.match(/\b(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|1st|2nd|3rd)s?\s+(?:lecture|lesson|day)\b/);
-        if (o) out.l = ORD[o[1]];
-    }
-    return out;
-}
-const STOP = new Set(["the", "and", "of", "ch", "chapter", "lesson", "lecture", "lec", "dsat", "sat", "est", "act", "camp", "part", "pt", "a", "an", "to", "in"]);
-const words = (s: string) => new Set(norm(s).split(" ").filter(w => w.length > 1 && !STOP.has(w) && !/^\d+$/.test(w) && !/^l\d+$/.test(w)));
-const similar = (a: string, b: string) => {
-    const A = words(a), B = words(b);
-    if (!A.size || !B.size) return 0;
-    let both = 0;
-    A.forEach(w => { if (B.has(w)) both++; });
-    return both / Math.max(A.size, B.size);
-};
 const urlPath = (u: string | null | undefined) => (u && u.includes("/uploads/") ? "uploads/" + u.split("/uploads/")[1].split(/[?#]/)[0] : u ?? "");
-
-const isIdeas = (f: DFolder) => /^ideas?$/.test(norm(f.name));
-const isHw = (f: DFolder) => /^(h\s?w|homework)\b/.test(norm(f.name));
-const isExams = (f: DFolder) => /^(exams?|tests?)$/.test(norm(f.name));
-const isCamp = (f: DFolder) => /\bcamp\b/.test(norm(f.name));
-const isSubjects = (f: DFolder) => /\bsubjects?\b/.test(norm(f.name));
-const images = (f: DFolder) => f.files.filter(x => x.type === "image");
-/** PDFs and PowerPoints (a PowerPoint is a "document" in the Drive, used like a PDF) */
-const isSlidesFile = (x: DFile) => x.type === "document" && /\.pptx(\?|#|$)/i.test(x.sourceUrl || "");
-const pdfs = (f: DFolder) => f.files.filter(x => x.type === "pdf" || isSlidesFile(x));
-const videos = (f: DFolder) => f.files.filter(x => x.type === "video");
-const isAnswerName = (t: string) => /\b(solutions?|answers?|sol|ans)\b/.test(norm(t)) || / a$/.test(norm(t));
-/** a folder that is a lesson: it holds files, an Ideas / H.W folder, or question folders (images) */
-const isLessonFolder = (f: DFolder) => f.files.length > 0 || f.kids.some(k => isIdeas(k) || isHw(k) || images(k).length > 0);
-const hasAnyFile = (f: DFolder): boolean => f.files.length > 0 || f.kids.some(hasAnyFile);
-
-// ── what a lesson folder holds ──────────────────────────────────────────
-type Q = { label: string; image: DFile | null; answerImage: DFile | null; video: DFile | null };
-type Idea = { name: string; pdf: DFile | null; video: DFile | null };
-type Content = { lessonPdf: DFile | null; answersPdf: DFile | null; ideas: Idea[]; questions: Q[]; skipped: { name: string; why: string }[] };
-
-/** a video that can be linked: ready, or sent and being processed by the video library (students can watch it once ready) */
-const readyVideo = (v: DFile | undefined | null) => (v && v.bunnyGuid && ["ready", "processing", "uploaded"].includes(v.status) ? v : null);
-
-function readLesson(folder: DFolder): Content {
-    const c: Content = { lessonPdf: null, answersPdf: null, ideas: [], questions: [], skipped: [] };
-    const skipVideo = (v: DFile) => c.skipped.push({ name: v.title, why: v.status === "failed" ? "video failed to process" : "video upload didn't finish — upload it again" });
-
-    for (const p of pdfs(folder)) {
-        if (/\b(h\s?w|homework)\b/.test(norm(p.title)) && !isAnswerName(p.title)) {
-            c.skipped.push({ name: p.title, why: "homework PDF — a lesson has no place for it (add its questions in an H.W folder)" });
-            continue;
-        }
-        if (isAnswerName(p.title) && !c.answersPdf) c.answersPdf = p;
-        else if (!c.lessonPdf && !isAnswerName(p.title)) c.lessonPdf = p;
-        else c.ideas.push({ name: p.title, pdf: p, video: null });
-    }
-    for (const v of videos(folder)) {
-        if (readyVideo(v)) c.ideas.push({ name: v.title, pdf: null, video: v }); else skipVideo(v);
-    }
-    images(folder).forEach(i => c.skipped.push({ name: i.title, why: "image directly in the lesson folder (put question images in a folder)" }));
-    folder.files.filter(x => !["pdf", "video", "image"].includes(x.type) && !isSlidesFile(x)).forEach(x => c.skipped.push({ name: x.title, why: `${x.type} file` }));
-
-    for (const k of folder.kids) {
-        if (isIdeas(k)) {
-            // files: a PDF and a video with the same name are one idea
-            const byName = new Map<string, Idea>();
-            for (const f of [...pdfs(k), ...videos(k)]) {
-                if (f.type === "video" && !readyVideo(f)) { skipVideo(f); continue; }
-                const key = norm(f.title);
-                const idea = byName.get(key) ?? { name: f.title, pdf: null, video: null };
-                if (f.type !== "video" && !idea.pdf) idea.pdf = f; // a PDF or a PowerPoint
-                if (f.type === "video" && !idea.video) idea.video = f;
-                byName.set(key, idea);
-            }
-            c.ideas.push(...byName.values());
-            for (const sub of k.kids) {
-                const v = videos(sub)[0];
-                if (v && !readyVideo(v)) skipVideo(v);
-                const idea = { name: sub.name, pdf: pdfs(sub)[0] ?? null, video: readyVideo(v) };
-                if (idea.pdf || idea.video) c.ideas.push(idea);
-            }
-            continue;
-        }
-        if (isHw(k)) {
-            // HW + Solutions sub-folders, paired by order; or images straight in the folder (no solutions)
-            const subs = k.kids;
-            const sol = subs.find(s => isAnswerName(s.name));
-            const qs = subs.find(s => s !== sol && images(s).length) ?? (images(k).length ? k : null);
-            const qImgs = qs ? images(qs) : [];
-            const aImgs = sol ? images(sol) : [];
-            qImgs.forEach((img, i) => c.questions.push({ label: `${k.name} · Q${i + 1}`, image: img, answerImage: aImgs[i] ?? null, video: null }));
-            if (aImgs.length > qImgs.length) c.skipped.push({ name: k.name, why: `${aImgs.length - qImgs.length} solution image(s) without a question image` });
-            continue;
-        }
-        const imgs = images(k);
-        // "28th Idea - …", "Introduction …", "Hard Examples": an idea (its images are slides); so is a folder with
-        // more than 3 images — a question folder has the question image, the solution image and maybe a video
-        const ideaNamed = /\b(idea|introduction|intro|examples?)\b/.test(norm(k.name));
-        if (imgs.length && (ideaNamed || imgs.length > 3)) {
-            const v = videos(k)[0];
-            if (v && !readyVideo(v)) skipVideo(v);
-            const idea = { name: k.name, pdf: pdfs(k)[0] ?? null, video: readyVideo(v) };
-            if (idea.pdf || idea.video) c.ideas.push(idea);
-            else c.skipped.push({ name: k.name, why: `${imgs.length} images and no PDF or video — not a question or an idea` });
-            continue;
-        }
-        if (imgs.length) {
-            const answer = imgs.find(i => isAnswerName(i.title)) ?? (imgs.length > 1 ? imgs[imgs.length - 1] : null);
-            const question = imgs.find(i => i !== answer) ?? null;
-            const v = videos(k)[0];
-            if (v && !readyVideo(v)) skipVideo(v);
-            c.questions.push({ label: k.name, image: question, answerImage: answer, video: readyVideo(v) });
-            if (imgs.length > 2) c.skipped.push({ name: k.name, why: `${imgs.length - 2} extra image(s) in a question folder` });
-            continue;
-        }
-        const v = videos(k)[0];
-        if (v && !readyVideo(v)) skipVideo(v);
-        const idea = { name: k.name, pdf: pdfs(k)[0] ?? null, video: readyVideo(v) };
-        if (idea.pdf || idea.video) c.ideas.push(idea);
-        else if (hasAnyFile(k)) c.skipped.push({ name: k.name, why: "folder too deep inside a lesson" });
-    }
-    return c;
-}
+const plural = (n: number, w: string, ws = `${w}s`) => `${n} ${n === 1 ? w : ws}`;
 
 // ── the plan ─────────────────────────────────────────────────────────────
 type ItemStatus = "new" | "exists" | "fill" | "fix";
@@ -220,7 +76,7 @@ type PlanSemester = { key: string; name: string; id: string | null; chapters: Pl
 async function buildPlan(folderId: string, courseId: string | null) {
     const { byId } = await loadTree();
     const top = byId.get(folderId);
-    if (!top || top.parentId) throw new NotFound("Drive course folder not found");
+    if (!top) throw new NotFound("Drive course folder not found");
     await loadFiles(top);
     // where each file sits under the course folder, to match it with what a deleted file was
     const keyOfFile = new Map<string, string>();
@@ -230,8 +86,9 @@ async function buildPlan(folderId: string, courseId: string | null) {
     };
     walkKeys(top, []);
     const oldKey = (link: string | null | undefined, kind: "file" | "video") => { const k = oldKeyOf(link, kind); return k ? `${kind === "video" ? "v" : "f"}:${k}` : null; };
-    // links whose file / video is gone
-    const guids = await libraryGuids();
+    // links whose file / video is gone; videos the library has (sent, even if the Drive hasn't heard back yet)
+    const [guids, libStatus] = await Promise.all([libraryGuids(), libraryStatus()]);
+    const ok = videoCheck(libStatus);
     const missingCache = new Map<string, boolean>();
     const goneFile = (u: string | null | undefined) => {
         if (!u) return false;
@@ -257,7 +114,7 @@ async function buildPlan(folderId: string, courseId: string | null) {
     const hasSemesters = sems.length > 0;
 
     const semesterFor = (kind: "subjects" | "camp"): { key: string; name: string; id: string | null } => {
-        if (!hasSemesters) return { key: "none", name: "", id: null }; // a course without semesters keeps none
+        // every course gets the semesters Subjects and Camp (a course without them gets them now)
         const found = sems.find(s => (kind === "camp" ? /\bcamp\b/i : /subject/i).test(s.name))
             ?? (kind === "subjects" ? sems.find(s => !/\bcamp\b/i.test(s.name)) : undefined);
         return found ? { key: found.id, name: found.name, id: found.id } : { key: `new:${kind}`, name: kind === "camp" ? "Camp" : "Subjects", id: null };
@@ -273,8 +130,9 @@ async function buildPlan(folderId: string, courseId: string | null) {
     };
     /** does an existing chapter belong to this semester (a course without semesters: all of them; a new semester: none) */
     // (chapters of a course with semesters that have none set are looked at from every semester)
+    // (chapters with no semester, e.g. from an older Sync, are looked at from every semester and moved into it)
     const inSemester = (sem: PlanSemester, semesterId: string | null | undefined) =>
-        sem.id ? semesterId === sem.id || !semesterId : sem.key === "none";
+        sem.id ? semesterId === sem.id || !semesterId : !semesterId;
     const chaptersIn = (sem: PlanSemester) => chs.filter(c => inSemester(sem, c.semesterId));
     const chapterNode = (sem: PlanSemester, name: string, existingId: string | null) => {
         const key = existingId ?? `new:${norm(name)}`;
@@ -282,29 +140,32 @@ async function buildPlan(folderId: string, courseId: string | null) {
         if (!n) { n = { key, name: existingId ? chapterOf.get(existingId)!.name : name, id: existingId, lessons: [] }; sem.chapters.push(n); }
         return n;
     };
-    const findChapter = (sem: PlanSemester, name: string): string | null => {
+    /** an existing chapter of the course this Drive chapter is (a nested one — "Advanced SAT · Chapter 2 …" — by name only) */
+    const findChapter = (sem: PlanSemester, name: string, nested: boolean): string | null => {
         const list = chaptersIn(sem);
         const exact = list.find(c => norm(c.name) === norm(name));
         if (exact) return exact.id;
         const k = numKey(name);
-        if (k.ch != null) {
+        if (!nested && k.ch != null) {
             const byNum = list.filter(c => numKey(c.name).ch === k.ch);
             if (byNum.length === 1) return byNum[0].id;
         }
         const sim = list.map(c => ({ c, s: similar(c.name, name) })).sort((a, b) => b.s - a.s)[0];
-        return sim && sim.s >= 0.6 ? sim.c.id : null;
+        return sim && sim.s >= (nested ? 0.8 : 0.6) ? sim.c.id : null;
     };
-    /** an existing lesson of the course this Drive lesson is */
-    const findLesson = (sem: PlanSemester, chapterId: string | null, name: string) => {
+    /** an existing lesson of the course this Drive lesson is. In a chapter new to the course only a lesson with the same
+     *  chapter and lesson numbers can be it ("Ideas", "First Lecture" of another chapter aren't) */
+    const findLesson = (sem: PlanSemester, chapterId: string | null, name: string, newChapter = false) => {
         const inSem = ls.filter(l => !usedLessons.has(l.id) && inSemester(sem, chapterOf.get(l.chapterId)?.semesterId));
-        const exact = inSem.find(l => norm(l.name) === norm(name));
+        const exact = chapterId ? inSem.filter(l => l.chapterId === chapterId).find(l => norm(l.name) === norm(name))
+            : newChapter ? undefined : inSem.find(l => norm(l.name) === norm(name));
         if (exact) return { l: exact, by: "name" };
         const k = numKey(name);
         if (k.ch != null && k.l != null) {
             const m = inSem.filter(l => { const x = numKey(l.name); return x.ch === k.ch && x.l === k.l; });
             if (m.length === 1) return { l: m[0], by: `chapter ${k.ch} lesson ${k.l}` };
         }
-        if (k.l != null) {
+        if (k.l != null && !newChapter) {
             const pool = chapterId ? inSem.filter(l => l.chapterId === chapterId) : inSem;
             // same lesson number, and the same chapter number (or neither has one)
             const m = pool.filter(l => { const x = numKey(l.name); return x.l === k.l && x.ch === k.ch; });
@@ -327,7 +188,7 @@ async function buildPlan(folderId: string, courseId: string | null) {
     ideas.forEach(x => [oldKey(x.pdf, "file"), oldKey(x.guid, "video")].forEach(k => { if (k && !ideaByOldKey.has(k)) ideaByOldKey.set(k, x); }));
     const qByOldKey = new Map<string, typeof qs[number]>();
     qs.forEach(x => [oldKey(x.image, "file"), oldKey(x.aImage, "file"), oldKey(x.aVideo, "video")].forEach(k => { if (k && !qByOldKey.has(k)) qByOldKey.set(k, x); }));
-    const keyOf = (f: DFile | null) => (f ? keyOfFile.get(f.id) ?? null : null);
+    const keyOf = (f: DFile | null | undefined) => (f ? keyOfFile.get(f.id) ?? null : null);
     const matchedQs = new Set<string>(); // existing questions a Drive question was matched to
     let repaired = 0; // links the plan repairs
 
@@ -376,16 +237,27 @@ async function buildPlan(folderId: string, courseId: string | null) {
                 data: { ...data, ideaId: old.id, fix } });
         }
         for (const q of content.questions) {
-            const data = { image: q.image?.sourceUrl ?? null, answerImage: q.answerImage?.sourceUrl ?? null, video: q.video?.bunnyGuid ?? null };
-            const what = [q.image ? "question image" : "no question image", q.answerImage && "solution image", q.video && "solution video"].filter(Boolean).join(" · ");
-            const paths = [q.image?.sourceUrl, q.answerImage?.sourceUrl].filter(Boolean).map(urlPath);
+            const first = q.answers[0];
+            const answers = q.answers.map(a => ({ image: a.image?.sourceUrl ?? null, video: a.video?.bunnyGuid ?? null }));
+            const data = {
+                image: q.image?.sourceUrl ?? null, answers, parallel: q.parallel, year: q.year, month: q.month,
+                answerImage: first?.image?.sourceUrl ?? null, video: first?.video?.bunnyGuid ?? null,
+            };
+            const videosN = answers.filter(a => a.video).length;
+            const what = [
+                q.parallel && "parallel question",
+                q.image ? "question image" : "no question image",
+                answers.length ? `${plural(answers.length, "answer")}${videosN ? ` (${plural(videosN, "video")})` : ""}` : "no answer",
+                [q.month, q.year].filter(Boolean).join(" "),
+            ].filter(Boolean).join(" · ");
+            const paths = [data.image, ...answers.map(a => a.image)].filter(Boolean).map(urlPath);
             // the same Drive image or video on any question of the course
-            if (paths.some(x => qPaths.has(x)) || (q.video && qVideos.has(q.video.bunnyGuid!))) {
+            if (paths.some(x => qPaths.has(x)) || answers.some(a => a.video && qVideos.has(a.video))) {
                 items.push({ kind: "question", name: q.label, status: "exists", note: what, data });
                 continue;
             }
             // the question that showed these files before they were deleted
-            const old = [keyOf(q.image), keyOf(q.answerImage), keyOf(q.video)].map(k => (k ? qByOldKey.get(k) : undefined)).find(Boolean);
+            const old = [keyOf(q.image), ...q.answers.flatMap(a => [keyOf(a.image), keyOf(a.video)])].map(k => (k ? qByOldKey.get(k) : undefined)).find(Boolean);
             if (!old) {
                 items.push({ kind: "question", name: q.label, status: "new", note: what, data });
                 continue;
@@ -410,13 +282,17 @@ async function buildPlan(folderId: string, courseId: string | null) {
         return items;
     };
 
-    const addLesson = (sem: PlanSemester, chapterHint: { name: string; id: string | null } | null, folder: DFolder) => {
-        if (!hasAnyFile(folder)) return;
-        const content = readLesson(folder);
-        const match = findLesson(sem, chapterHint?.id ?? null, folder.name);
+    const addLesson = (sem: PlanSemester, chapterHint: { name: string; id: string | null } | null, node: ReadLessonNode) => {
+        if (!hasAnyFile(node.folder)) return;
+        const content = node.content;
+        const match = findLesson(sem, chapterHint?.id ?? null, node.name, !!chapterHint && !chapterHint.id);
         const items = lessonItems(match?.l.id ?? null, content);
+        if (!match && !items.length) {
+            if (content.skipped.length) skipped.push(...content.skipped.map(s => ({ name: `${node.name} / ${s.name}`, why: s.why })));
+            return;
+        }
         if (!match && !items.some(i => i.status !== "exists")) {
-            skipped.push({ name: folder.name, why: "everything in it is already in the course" });
+            skipped.push({ name: node.name, why: "everything in it is already in the course" });
             return;
         }
         let chNode: PlanChapter;
@@ -427,7 +303,7 @@ async function buildPlan(folderId: string, courseId: string | null) {
             chNode = chapterNode(sem, chapterHint.name, chapterHint.id);
         } else {
             // a lesson straight in the semester / course: its numbered chapter, the only chapter, or a new one
-            const k = numKey(folder.name);
+            const k = numKey(node.name);
             const list = chaptersIn(sem);
             const byNum = k.ch != null ? list.filter(c => numKey(c.name).ch === k.ch) : [];
             const pick = byNum.length === 1 ? byNum[0] : !byNum.length && k.ch == null && list.length === 1 ? list[0] : null;
@@ -435,29 +311,25 @@ async function buildPlan(folderId: string, courseId: string | null) {
                 : chapterNode(sem, k.ch != null ? `Chapter ${k.ch}` : `Lessons of ${course?.name ?? top.name}`, null);
         }
         chNode.lessons.push({
-            key: folder.id, name: match ? match.l.name : folder.name.replace(/\s*-\s*done\s*$/i, "").slice(0, 255), id: match?.l.id ?? null,
+            key: node.folder.id, name: match ? match.l.name : node.name.slice(0, 255), id: match?.l.id ?? null,
             matchedTo: match ? `${match.by}` : undefined, items, skipped: content.skipped,
         });
     };
 
-    const walkSemester = (sem: PlanSemester, container: DFolder, isRoot: boolean) => {
-        for (const k of container.kids) {
-            if (isRoot && isExams(k)) { skipped.push({ name: k.name, why: "exams aren't part of lessons" }); continue; }
-            if (isRoot && (isCamp(k) || isSubjects(k)) && !isLessonFolder(k)) {
-                walkSemester(semNode(semesterFor(isCamp(k) ? "camp" : "subjects")), k, false);
-                continue;
-            }
-            if (isIdeas(k) || isHw(k)) { skipped.push({ name: k.name, why: "not inside a lesson folder" }); continue; }
-            if (isLessonFolder(k)) { addLesson(sem, null, k); continue; }
-            // a chapter: each folder inside is a lesson
-            const id = findChapter(sem, k.name);
-            const hint = { name: k.name.replace(/\s*-\s*done\s*$/i, "").slice(0, 255), id };
-            for (const l of k.kids) addLesson(sem, hint, l);
-            k.files.forEach(f => skipped.push({ name: `${k.name} / ${f.title}`, why: "file directly in a chapter folder" }));
+    const read = readCourse(top, ok);
+    skipped.push(...read.skipped);
+    for (const s of read.sections) {
+        const sem = semNode(semesterFor(s.kind));
+        for (const c of s.chapters) {
+            if (c.name == null) { c.lessons.forEach(l => addLesson(sem, null, l)); continue; }
+            const name = c.name.slice(0, 255);
+            const hint = { name, id: findChapter(sem, name, c.nested) };
+            c.lessons.forEach(l => addLesson(sem, hint, l));
         }
-        if (isRoot) container.files.forEach(f => skipped.push({ name: f.title, why: "file directly in the course folder" }));
-    };
-    walkSemester(semNode(semesterFor("subjects")), top, true);
+    }
+    // exams (past papers): the lessons of the "Past Exams" chapter (read by readCourse)
+    const exams = read.exams.map(e => ({ name: e.path, questions: e.questions.length, pdf: !!e.pdf }));
+    const examQuestions = exams.reduce((n, e) => n + e.questions, 0);
 
     // order and tidy: drop empty nodes
     plan.forEach(s => s.chapters = s.chapters.filter(c => c.lessons.length));
@@ -474,17 +346,19 @@ async function buildPlan(folderId: string, courseId: string | null) {
         pdfs: all.filter(i => (i.kind === "lessonPdf" || i.kind === "answersPdf") && i.status !== "exists").length,
         alreadyThere: all.filter(i => i.status === "exists").length,
         skipped: skipped.length + lessonsAll.reduce((n, l) => n + l.skipped.length, 0),
+        exams: exams.length, examQuestions,
         // links to deleted files: repaired by this sync, and still broken in the course after it
         repaired,
         brokenLeft: Math.max(0, ls.reduce((n, l) => n + Number(goneFile(l.pdf)) + Number(goneFile(l.answersPdf)), 0)
             + ideas.reduce((n, x) => n + Number(goneFile(x.pdf)) + Number(goneVideo(x.guid)), 0)
             + qs.reduce((n, x) => n + Number(goneFile(x.image)) + Number(goneFile(x.aImage)) + Number(goneVideo(x.aVideo)), 0) - repaired),
     };
-    return { folder: { id: top.id, name: top.name }, course: course ? { id: course.id, name: course.name, categoryId: course.categoryId } : null, hasSemesters, plan: result, skipped, summary };
+    return { folder: { id: top.id, name: top.name }, course: course ? { id: course.id, name: course.name, categoryId: course.categoryId } : null, hasSemesters, plan: result, skipped, exams, summary };
 }
 
 // ── endpoints ────────────────────────────────────────────────────────────
-/** GET /api/admin/drive-sync → Drive course folders (matched to courses), courses, categories */
+/** GET /api/admin/drive-sync → Drive course folders (matched to courses), courses, categories. A folder inside a top
+ *  folder is listed too when it is a course ("Materials National / Middle 1" ↔ Middle 1). */
 export const getDriveSyncOptions = async (_req: Request, res: Response) => {
     const { roots, byId } = await loadTree();
     const [courseRows, categoryRows, counts] = await Promise.all([
@@ -494,13 +368,19 @@ export const getDriveSyncOptions = async (_req: Request, res: Response) => {
     ]);
     const perFolder = new Map(counts.map(c => [c.folderId, Number(c.n)]));
     const total = (f: { id: string }): number => (perFolder.get(f.id) ?? 0) + (byId.get(f.id)?.kids ?? []).reduce((n, k) => n + total(k), 0);
-    return SuccessResponse(res, {
-        folders: roots.map(f => {
-            const match = courseRows.find(c => courseKey(c.name) === courseKey(f.name));
-            return { id: f.id, name: f.name, files: total(f), folders: f.kids.length, courseId: match?.id ?? null };
-        }),
-        courses: courseRows, categories: categoryRows,
-    });
+    const courseFor = (name: string) => courseRows.find(c => courseKey(c.name) === courseKey(name));
+    const folders: { id: string; name: string; files: number; folders: number; courseId: string | null }[] = [];
+    for (const f of roots) {
+        const match = courseFor(f.name);
+        folders.push({ id: f.id, name: f.name, files: total(f), folders: f.kids.length, courseId: match?.id ?? null });
+        if (match) continue;
+        // a folder of courses: once one of its folders is a course, each of them is offered (Middle 3 → a new course)
+        if (!f.kids.some(k => courseFor(k.name))) continue;
+        for (const k of f.kids) {
+            folders.push({ id: k.id, name: `${f.name} / ${k.name}`, files: total(k), folders: k.kids.length, courseId: courseFor(k.name)?.id ?? null });
+        }
+    }
+    return SuccessResponse(res, { folders, courses: courseRows, categories: categoryRows });
 };
 
 /** POST /api/admin/drive-sync/preview { folderId, courseId? } → what would be added */
@@ -535,12 +415,14 @@ export const applyDriveSync = async (req: Request, res: Response) => {
 
     const p = await buildPlan(folderId, courseId);
     const course = p.course!;
+    // ACT questions have five choices (A–E / F–K); the others four
+    const letters = courseKey(course.name).startsWith("act") ? ["A", "B", "C", "D", "E"] : ["A", "B", "C", "D"];
     // lessons unticked in the preview (by their Drive folder id)
     const leaveOut = new Set<string>(Array.isArray(req.body?.skipLessons) ? req.body.skipLessons.map(String) : []);
     p.plan.forEach(s => s.chapters.forEach(c => { c.lessons = c.lessons.filter(l => !leaveOut.has(l.key)); }));
     p.plan.forEach(s => { s.chapters = s.chapters.filter(c => c.lessons.length); });
     p.plan = p.plan.filter(s => s.chapters.length);
-    const done = { semesters: 0, chapters: 0, lessons: 0, pdfs: 0, ideas: 0, questions: 0, repaired: 0 };
+    const done = { semesters: 0, chapters: 0, lessons: 0, pdfs: 0, ideas: 0, questions: 0, answers: 0, repaired: 0 };
 
     try {
         await db.transaction(async (tx) => {
@@ -555,6 +437,8 @@ export const applyDriveSync = async (req: Request, res: Response) => {
                 }
                 for (const c of s.chapters) {
                     let chapterId = c.id;
+                    // an existing chapter that has no semester yet goes into this one
+                    if (chapterId && semesterId) await tx.update(chapters).set({ semesterId }).where(and(eq(chapters.id, chapterId), isNull(chapters.semesterId)));
                     if (!chapterId) {
                         chapterId = randomUUID();
                         // chapter names are unique across courses
@@ -624,24 +508,25 @@ export const applyDriveSync = async (req: Request, res: Response) => {
                         for (let at = 0; at < newQs.length; at += 200) {
                             const part = newQs.slice(at, at + 200).map(i => ({ id: randomUUID(), i }));
                             await tx.insert(questions).values(part.map(({ id, i }) => ({
-                                id, image: i.data.image, answerType: "MCQ" as const, difficulty: "A" as const, questionType: "Extra" as const, lessonId: lessonId!,
+                                id, image: i.data.image, answerType: "MCQ" as const, difficulty: "A" as const,
+                                questionType: i.data.parallel ? "Parallel" as const : "Extra" as const, lessonId: lessonId!,
+                                year: i.data.year ?? null, month: i.data.month ?? null,
                             })));
-                            // A–D with none marked correct: the Drive has no answer key — admin chooses it later
-                            await tx.insert(questionOptions).values(part.flatMap(({ id }) => ["A", "B", "C", "D"].map(o => ({
+                            // A–D (A–E for ACT) with none marked correct: the Drive has no answer key — admin chooses it later
+                            await tx.insert(questionOptions).values(part.flatMap(({ id }) => letters.map(o => ({
                                 id: randomUUID(), questionId: id, answer: "", isCorrect: false, order: o,
                             }))));
-                            const withAnswer = part.filter(({ i }) => i.data.answerImage || i.data.video);
-                            if (withAnswer.length) {
-                                await tx.insert(questionAnswers).values(withAnswer.map(({ id, i }) => ({
-                                    id: randomUUID(), questionId: id, image: i.data.answerImage, video: i.data.video,
-                                })));
-                            }
+                            // an answer per solution: its image and / or video (several methods → several answers)
+                            const rows = part.flatMap(({ id, i }) => ((i.data.answers ?? []) as { image: string | null; video: string | null }[])
+                                .filter(a => a.image || a.video).map(a => ({ id: randomUUID(), questionId: id, image: a.image, video: a.video })));
+                            if (rows.length) await tx.insert(questionAnswers).values(rows);
                             done.questions += part.length;
+                            done.answers += rows.length;
                         }
                     }
                 }
             }
-            if (done.semesters) await tx.update(courses).set({ isHaveSemester: true }).where(eq(courses.id, course.id));
+            if (p.plan.some(s => s.chapters.length)) await tx.update(courses).set({ isHaveSemester: true }).where(eq(courses.id, course.id));
         });
     } catch (err) {
         // a course created just for this sync shouldn't stay behind empty
@@ -651,13 +536,13 @@ export const applyDriveSync = async (req: Request, res: Response) => {
 
     const parts = [
         createdCourse && `course ${course.name}`,
-        done.semesters && `${done.semesters} semester${done.semesters === 1 ? "" : "s"}`,
-        done.chapters && `${done.chapters} chapter${done.chapters === 1 ? "" : "s"}`,
-        done.lessons && `${done.lessons} lesson${done.lessons === 1 ? "" : "s"}`,
-        done.pdfs && `${done.pdfs} PDF${done.pdfs === 1 ? "" : "s"}`,
-        done.ideas && `${done.ideas} idea${done.ideas === 1 ? "" : "s"}`,
-        done.questions && `${done.questions} question${done.questions === 1 ? "" : "s"}`,
-        done.repaired && `${done.repaired} deleted file${done.repaired === 1 ? "" : "s"} replaced`,
+        done.semesters && plural(done.semesters, "semester"),
+        done.chapters && plural(done.chapters, "chapter"),
+        done.lessons && plural(done.lessons, "lesson"),
+        done.pdfs && plural(done.pdfs, "PDF"),
+        done.ideas && plural(done.ideas, "idea"),
+        done.questions && `${plural(done.questions, "question")} (${plural(done.answers, "answer")})`,
+        done.repaired && `${plural(done.repaired, "deleted file")} replaced`,
     ].filter(Boolean);
     return SuccessResponse(res, {
         message: parts.length ? `Added to ${course.name}: ${parts.join(", ")}` : `${course.name} already has everything from the Drive`,
