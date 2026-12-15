@@ -45,6 +45,7 @@ export const teacherLogin = async (req: Request, res: Response) => {
         name: teacher.name,
         email: teacher.email,
         role: "teacher",
+        passwordHash: teacher.password,
     });
 
     return SuccessResponse(res, {

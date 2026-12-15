@@ -3,17 +3,24 @@
 import { Request, Response, NextFunction } from "express";
 import { verifyToken } from "../utils/auth";
 import { UnauthorizedError } from "../Errors";
+import { checkPasswordStamp } from "../utils/passwordStamp";
 
-export const authenticated = (req: Request, res: Response, next: NextFunction) => {
-  const authHeader = req.headers.authorization;
+export const authenticated = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const authHeader = req.headers.authorization;
 
-  if (!authHeader || !authHeader.startsWith("Bearer ")) {
-    throw new UnauthorizedError("No token provided");
+    if (!authHeader || !authHeader.startsWith("Bearer ")) {
+      throw new UnauthorizedError("No token provided");
+    }
+
+    const token = authHeader.split(" ")[1];
+    const decoded = verifyToken(token);
+    // a login made before the account's password was changed is over
+    await checkPasswordStamp(decoded);
+
+    req.user = decoded;
+    next();
+  } catch (err) {
+    next(err);
   }
-
-  const token = authHeader.split(" ")[1];
-  const decoded = verifyToken(token);
-
-  req.user = decoded;
-  next();
 };

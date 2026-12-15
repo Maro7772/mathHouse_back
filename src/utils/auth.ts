@@ -2,6 +2,7 @@ import jwt, { JsonWebTokenError, TokenExpiredError, SignOptions } from 'jsonwebt
 import { UnauthorizedError } from '../Errors';
 import { TokenPayload, Role } from '../types/custom';
 import 'dotenv/config';
+import { passwordStamp } from './passwordStamp';
 
 // ═══════════════════════════════════════════════════════════════
 // ⚙️ CONFIGURATION
@@ -27,6 +28,8 @@ interface GenerateTokenInput {
   name: string;
   email: string;
   role: Role;
+  /** the account's stored password hash: changing the password later ends this login */
+  passwordHash?: string | null;
 }
 
 export const generateToken = (data: GenerateTokenInput): string => {
@@ -34,6 +37,7 @@ export const generateToken = (data: GenerateTokenInput): string => {
     id: data.id,
     name: data.name,
     role: data.role,
+    ...(data.passwordHash ? { pv: passwordStamp(data.passwordHash) } : {}),
   };
 
   const expiresIn = TOKEN_EXPIRY[data.role];
@@ -91,6 +95,7 @@ export const refreshToken = (oldToken: string): string => {
     id: decoded.id,
     name: decoded.name,
     role: decoded.role,
+    ...(decoded.pv ? { pv: decoded.pv } : {}),
   };
 
   const expiresIn = TOKEN_EXPIRY[payload.role];

@@ -15,6 +15,8 @@ export interface TokenPayload {
   id: string;
   name: string;
   role: Role;
+  /** fingerprint of the password at login (utils/passwordStamp): a changed password ends the login */
+  pv?: string;
 }
 
 declare global {

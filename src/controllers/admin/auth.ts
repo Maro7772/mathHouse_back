@@ -41,6 +41,7 @@ export async function login(req: Request, res: Response) {
         id: admin[0].id,
         name: admin[0].name,
         role: systemRole,
+        passwordHash: admin[0].password,
     };
 
     const token = generateAdminToken(tokenPayload);
@@ -167,6 +168,7 @@ export async function switchBack(req: Request, res: Response) {
         id: admin[0].id,
         name: admin[0].name,
         role: systemRole,
+        passwordHash: admin[0].password,
     };
 
     const token = generateAdminToken(tokenPayload);

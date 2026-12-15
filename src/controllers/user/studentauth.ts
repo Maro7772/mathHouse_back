@@ -182,7 +182,8 @@ export const studentLogin = async (req: Request, res: Response) => {
         id: student.id,
         name: `${student.firstname} ${student.lastname}`,
         email: student.email,
-        role: "student"
+        role: "student",
+        passwordHash: student.password,
     });
 
     return SuccessResponse(res, {

@@ -1,6 +1,7 @@
 import { Server } from "socket.io";
 import { QueueEvents } from "bullmq";
 import { verifyToken } from "../utils/auth";
+import { checkPasswordStamp } from "../utils/passwordStamp";
 import { TokenPayload } from "../types/custom";
 
 export const initSocket = (io: Server) => {
@@ -20,9 +21,10 @@ export const initSocket = (io: Server) => {
                 return next(new Error("Authentication error: Unauthorized role"));
             }
 
-            // Attach user to socket data for later use
-            socket.data.user = decoded;
-            next();
+            // Attach user to socket data for later use (not for a login made before a password change)
+            checkPasswordStamp(decoded)
+                .then(() => { socket.data.user = decoded; next(); })
+                .catch(() => next(new Error("Authentication error: password changed, log in again")));
         } catch (err) {
             next(new Error("Authentication error: Invalid Token"));
         }

@@ -50,6 +50,7 @@ export const login = async (req: Request, res: Response) => {
 		id: admin.id,
 		name: admin.name,
 		role: (isSuperAdmin ? "superadmin" : "driver") as Role,
+		passwordHash: admin.password,
 	});
 
 	return SuccessResponse(res, {
