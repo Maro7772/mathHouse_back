@@ -115,7 +115,7 @@ export const getAdminById = async (req: Request, res: Response) => {
 
 export const updateAdmin = async (req: Request, res: Response) => {
     const { id } = req.params;
-    const { name, email, phoneNumber, roleId } = req.body;
+    const { name, email, phoneNumber, roleId, password } = req.body;
 
     const existingAdmin = await db
         .select()
@@ -147,6 +147,11 @@ export const updateAdmin = async (req: Request, res: Response) => {
     if (email) updateData.email = email;
     if (phoneNumber) updateData.phoneNumber = phoneNumber;
     if (roleId) updateData.roleId = roleId;
+    // a new password (blank = keep the current one); saving it also ends this admin's old logins (utils/passwordStamp)
+    if (typeof password === "string" && password.trim() !== "") {
+        if (password.length < 6) throw new BadRequest("The password must be at least 6 characters");
+        updateData.password = await bcrypt.hash(password, 10);
+    }
 
     if (Object.keys(updateData).length === 1) {
         throw new BadRequest("no data to update");
