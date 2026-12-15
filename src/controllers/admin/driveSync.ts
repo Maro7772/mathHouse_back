@@ -26,7 +26,7 @@ import {
 } from "../../models/schema";
 import { SuccessResponse } from "../../utils/response";
 import { BadRequest, NotFound } from "../../Errors";
-import { driveKey, fileMissing, libraryGuids, libraryStatus, oldKeyOf, videoMissing } from "../../utils/driveLinks";
+import { deckKey, deckKinds, driveKey, fileMissing, libraryGuids, libraryStatus, oldKeyOf, videoMissing } from "../../utils/driveLinks";
 import {
     DFile, DFolder, Content, ReadLessonNode, natural, norm, courseKey, numKey, similar, hasAnyFile, readCourse, videoCheck,
 } from "../../utils/driveSyncRead";
@@ -85,6 +85,19 @@ async function buildPlan(folderId: string, courseId: string | null) {
         f.kids.forEach(k => walkKeys(k, [...parts, k.name]));
     };
     walkKeys(top, []);
+    // lesson PDFs / PowerPoints: Zoom class (answers) or clean (session), by where they sit from the top of the Drive
+    const kinds = deckKinds();
+    const above: string[] = [];
+    for (let p = top.parentId ? byId.get(top.parentId) : undefined; p; p = p.parentId ? byId.get(p.parentId) : undefined) above.unshift(p.name);
+    const markDecks = (f: DFolder, parts: string[]) => {
+        f.files.forEach(x => {
+            const ext = String(x.sourceUrl ?? "").split(/[?#]/)[0].match(/\.(pdf|pptx?)$/i)?.[1]?.toLowerCase();
+            const k = ext ? kinds[deckKey(parts, `${x.title}.${ext}`)] : undefined;
+            if (k !== undefined) x.zoom = k === 1;
+        });
+        f.kids.forEach(k => markDecks(k, [...parts, k.name]));
+    };
+    markDecks(top, [...above, top.name]);
     const oldKey = (link: string | null | undefined, kind: "file" | "video") => { const k = oldKeyOf(link, kind); return k ? `${kind === "video" ? "v" : "f"}:${k}` : null; };
     // links whose file / video is gone; videos the library has (sent, even if the Drive hasn't heard back yet)
     const [guids, libStatus] = await Promise.all([libraryGuids(), libraryStatus()]);

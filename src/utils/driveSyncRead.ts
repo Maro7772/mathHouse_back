@@ -19,7 +19,9 @@
 //     Exams/ · Exams ACT/ · …Practice Test…/        → exams (past papers): year / paper / question folders
 
 // ── the tree ─────────────────────────────────────────────────────────────
-export type DFile = { id: string; title: string; type: string; status: string; bunnyGuid: string | null; sourceUrl: string | null };
+export type DFile = { id: string; title: string; type: string; status: string; bunnyGuid: string | null; sourceUrl: string | null;
+    /** a lesson PDF / PowerPoint: true = pictures of a Zoom class with the teacher's writing (the answers), false = clean (the session) */
+    zoom?: boolean };
 export type DFolder = { id: string; name: string; parentId: string | null; kids: DFolder[]; files: DFile[] };
 
 // ── names ─────────────────────────────────────────────────────────────────
@@ -225,11 +227,10 @@ const ideaRank = (s: string) => {
 const IDEA_NAME = /\b(ideas?|ldeas?|idae|introduction|intro|examples?|whole lectures?|explanation|summary)\b/;
 const isQuestionName = (s: string) => /^\s*\d+\b/.test(s) || /\b(19[89]\d|20[0-4]\d)\b/.test(s) || /\b(test|sec|q)\s*\d/.test(norm(s));
 
-/** the lesson PDF of a lesson folder: a real PDF before a PowerPoint, the one named most like the lesson */
+/** the lesson file of a lesson folder: the one named most like the lesson (a PDF before a PowerPoint when as close) */
 function pickLessonPdf(lessonName: string, files: DFile[]) {
-    const real = files.filter(f => f.type === "pdf");
-    const pool = real.length ? real : files;
-    return [...pool].sort((a, b) => similar(lessonName, b.title) - similar(lessonName, a.title))[0] ?? null;
+    const isPdf = (f: DFile) => (f.type === "pdf" ? 1 : 0);
+    return [...files].sort((a, b) => similar(lessonName, b.title) - similar(lessonName, a.title) || isPdf(b) - isPdf(a))[0] ?? null;
 }
 
 export function readLesson(folder: DFolder, ok: VideoCheck): Content {
@@ -246,12 +247,16 @@ export function readLesson(folder: DFolder, ok: VideoCheck): Content {
     const decks = pdfs(folder);
     const hw = decks.filter(p => /\b(h\s?w|homework)\b/.test(norm(p.title)) && !isAnswerName(p.title));
     hw.forEach(p => c.skipped.push({ name: p.title, why: "homework PDF — a lesson has no place for it (add its questions in an H.W folder)" }));
-    const answers = decks.filter(p => !hw.includes(p) && isAnswerName(p.title));
+    // the session is the clean file, the answers are the one with the teacher's writing (pictures of the Zoom class,
+    // Zoom's tools on the slides) — PDF or PowerPoint alike; a file named "answers" is the answers too
+    const named = decks.filter(p => !hw.includes(p) && isAnswerName(p.title));
+    const zoom = decks.filter(p => !hw.includes(p) && !named.includes(p) && p.zoom === true);
+    const answers = [...named, ...zoom];
     const main = decks.filter(p => !hw.includes(p) && !answers.includes(p));
     c.lessonPdf = pickLessonPdf(folder.name, main);
-    c.answersPdf = pickLessonPdf(folder.name, answers);
+    c.answersPdf = pickLessonPdf(folder.name, named.length ? named : zoom);
     const otherDecks = [...main, ...answers].filter(p => p !== c.lessonPdf && p !== c.answersPdf);
-    if (otherDecks.length) c.skipped.push({ name: otherDecks.map(p => p.title).join(" · "), why: `other version${otherDecks.length === 1 ? "" : "s"} of the lesson PDF / slides — "${c.lessonPdf?.title}" is used` });
+    if (otherDecks.length) c.skipped.push({ name: otherDecks.map(p => p.title).join(" · "), why: `other version${otherDecks.length === 1 ? "" : "s"} of the lesson files — session: "${c.lessonPdf?.title ?? "none"}", answers: "${c.answersPdf?.title ?? "none"}"` });
     // videos of the lesson itself ("Whole Lecture", or a class recording cut in parts: "video1142268573" → "Part 1")
     const generic = (t: string) => /^(video|zoom|gmt|recording|audio)?[\d\s_.-]+$/i.test(t.trim());
     videos(folder).forEach((v, i, all) => c.ideas.push(...ideaOf(generic(v.title) ? (all.length > 1 ? `Part ${i + 1}` : "Whole Lecture") : cleanName(v.title), { ...folder, files: [v] })));

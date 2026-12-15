@@ -16,6 +16,7 @@ import { getStudentLiveSessions, getStudentLiveBalance } from "../../controllers
 import { getStudentQuizReportAsAdmin, getStudentExamReportAsAdmin, getStudentDiagnosticReportAsAdmin } from "../../controllers/admin/studentReports";
 import { giveFreeSessions, listFreeSessions } from "../../controllers/admin/freeSessions";
 import { giveFreePackage, listFreePackages } from "../../controllers/admin/freePackages";
+import { getStudentAvailability, setStudentAvailability } from "../../controllers/admin/studentAvailability";
 import { canSeeStudent } from "../../utils/assistants";
 import { ForbiddenError } from "../../Errors";
 
@@ -55,6 +56,8 @@ router.get("/:id/live-balance", validate(idParamsSchema, "params"), requirePermi
 router.get("/:id/report/quizzes", validate(idParamsSchema, "params"), requirePermission("students", "View"), catchAsync(getStudentQuizReportAsAdmin));
 router.get("/:id/report/exams", validate(idParamsSchema, "params"), requirePermission("students", "View"), catchAsync(getStudentExamReportAsAdmin));
 router.get("/:id/report/diagnostic-exam", validate(idParamsSchema, "params"), requirePermission("students", "View"), catchAsync(getStudentDiagnosticReportAsAdmin));
+router.get("/:id/availability", validate(idParamsSchema, "params"), requirePermission("students", "View"), catchAsync(getStudentAvailability));
+router.put("/:id/availability", validate(idParamsSchema, "params"), requirePermission("students", "Edit"), catchAsync(setStudentAvailability));
 router.get("/:id/notes", validate(idParamsSchema, "params"), requirePermission("students", "View"),  catchAsync(getStudentNotes));
 
 // ── Create ────────────────────────────────────────────────────────────────

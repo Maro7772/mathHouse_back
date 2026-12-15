@@ -328,7 +328,8 @@ export const getStudentById = async (req: Request, res: Response) => {
             createdAt: studentAvailabilityPlans.createdAt,
         })
         .from(studentAvailabilityPlans)
-        .where(eq(studentAvailabilityPlans.studentId, id));
+        .where(eq(studentAvailabilityPlans.studentId, id))
+        .orderBy(desc(studentAvailabilityPlans.createdAt)); // newest first: [0] is the current one
 
     const planIds = availabilityPlansRaw.map(p => p.id);
 
@@ -385,7 +386,8 @@ export const getStudentById = async (req: Request, res: Response) => {
     const fullStudentData = {
         ...student,
         availabilityPlans,
-        availabilitySlots: allSlots,
+        // the free times now: the newest plan that isn't cancelled (older plans keep theirs in availabilityPlans)
+        availabilitySlots: allSlots.filter(s => s.planId === availabilityPlans.find(p => p.status !== "cancelled")?.id),
         notes: studentNotes,
         courses: studentCourses,
         packages: studentPackages,

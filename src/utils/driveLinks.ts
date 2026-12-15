@@ -114,6 +114,21 @@ export const keyPart = (s: string) => String(s ?? "").toLowerCase().replace(/[_\
 /** where a file sits under its course folder: "ch 1/ch 1 l 1 ratio & proportion/q1/question" */
 export const driveKey = (foldersBelowCourse: string[], title: string) => [...foldersBelowCourse, title].map(keyPart).join("/");
 
+/** which lesson PDFs / PowerPoints are pictures of a Zoom class (the teacher's writing, Zoom's tools on the slides) and
+ *  which are clean — checked once from the slide pictures on the PC the Drive was uploaded from (tools/deck-check),
+ *  saved in data/deck-kinds.json as { "course/folder/…/file pdf": 1 (Zoom) | 0 (clean) } */
+let deckKindMap: Record<string, number> | null = null;
+export const deckKey = (foldersFromDriveTop: string[], fileName: string) => [...foldersFromDriveTop, fileName].map(keyPart).join("/");
+export function deckKinds(): Record<string, number> {
+    if (deckKindMap) return deckKindMap;
+    try {
+        deckKindMap = JSON.parse(fs.readFileSync(path.join(ROOT, "data", "deck-kinds.json"), "utf8"));
+    } catch {
+        deckKindMap = {};
+    }
+    return deckKindMap!;
+}
+
 type History = { files: Record<string, string>; videos: Record<string, string> };
 let history: History | null = null;
 /** what each old Drive file was (by its file name / video id) — saved from the Drive as it was on 2026-11-03, so links

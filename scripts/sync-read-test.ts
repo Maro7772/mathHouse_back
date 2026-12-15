@@ -4,6 +4,7 @@
 import fs from "fs";
 import path from "path";
 import { readCourse, DFolder, DFile } from "../src/utils/driveSyncRead";
+import { deckKey, deckKinds } from "../src/utils/driveLinks";
 
 const dir = process.argv[2];
 const showLessons = process.argv.includes("--lessons");
@@ -19,6 +20,10 @@ const typeOf = (f: string) => {
     if (e === "pptx") return "document";
     return "other";
 };
+// folders from the top of the Drive (= from "E:\Website Final"), for the session / answers list in data/deck-kinds.json
+const DRIVE_TOP = path.resolve(process.env.DRIVE_TOP || "E:/Website Final");
+const driveParts = (p: string) => path.relative(DRIVE_TOP, p).split(path.sep).filter(Boolean);
+const kinds = deckKinds();
 function load(p: string, parentId: string | null): DFolder {
     const id = `d${n++}`;
     const ents = fs.readdirSync(p, { withFileTypes: true });
@@ -27,6 +32,11 @@ function load(p: string, parentId: string | null): DFolder {
         bunnyGuid: typeOf(e.name) === "video" ? `g${n}` : null, sourceUrl: `/uploads/drive/${n}${path.extname(e.name)}`,
     }));
     const collator = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
+    files.forEach((f, i) => {
+        const name = ents.filter(e => e.isFile() && typeOf(e.name) !== "other")[i]?.name;
+        const k = name ? kinds[deckKey(driveParts(p), name)] : undefined;
+        if (k !== undefined) f.zoom = k === 1;
+    });
     files.sort((a, b) => collator.compare(a.title, b.title));
     const kids = ents.filter(e => e.isDirectory()).map(e => load(path.join(p, e.name), id)).sort((a, b) => collator.compare(a.name, b.name));
     return { id, name: path.basename(p).trim(), parentId, kids, files };
