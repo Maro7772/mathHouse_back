@@ -1,6 +1,6 @@
-// Teacher → rates every student after every session: 1–5 stars and a comment.
-// Required: on the teacher dashboard a window opens over every page after a session ends and stays until every
-// student of that session (present or absent) is rated. Sessions waiting: the teacher's own, not cancelled, over
+// Teacher → rates every student after every session: 1–5 stars (required) and a comment (optional), and marks each
+// student present or absent (required). On the teacher dashboard a window opens over every page after a session ends
+// and stays until every student of that session has attendance marked and a rating. Sessions waiting: the teacher's own, not cancelled, over
 // (date + end time passed, Cairo time), in the last 14 days, with students in them — and only sessions that ended
 // after ratings went live (when the teacher_student_ratings table was created), so nobody is asked for old ones.
 import { Request, Response } from "express";
@@ -14,7 +14,8 @@ import { cairoNow } from "../../utils/cairoTime";
 import { teacherCanSeeSession } from "../../utils/sessionVisibility";
 import { fetchSessionStudentsLite } from "./sessions";
 
-export const MIN_COMMENT = 10;
+/** the comment is optional (0 = no minimum) */
+export const MIN_COMMENT = 0;
 const REQUIRED_DAYS = 14;
 
 const teacherOf = (req: Request): string => {
@@ -82,7 +83,8 @@ async function withStudents(list: Awaited<ReturnType<typeof endedSessions>>) {
             id: st.id, name: st.name, avatar: st.avatar, attendance: st.attendance,
             rating: rated.get(`${s.id}:${st.id}`) ?? null,
         })).sort((a, b) => (a.attendance === "present" ? 0 : 1) - (b.attendance === "present" ? 0 : 1) || a.name.localeCompare(b.name));
-        return { ...s, students, missing: students.filter((x) => !x.rating).length };
+        // a student still to do: no rating yet, or attendance not marked
+        return { ...s, students, missing: students.filter((x) => !x.rating || x.attendance === "not_marked").length };
     });
 }
 
@@ -117,11 +119,14 @@ export const saveSessionStudentRatings = async (req: Request, res: Response) => 
         const stars = Number(it?.stars);
         if (!Number.isInteger(stars) || stars < 1 || stars > 5) throw new BadRequest(`Give ${name} 1 to 5 stars`);
         const comment = typeof it?.comment === "string" ? it.comment.trim() : "";
-        if (comment.length < MIN_COMMENT) throw new BadRequest(`Write a comment about ${name} (at least ${MIN_COMMENT} characters)`);
+        if (MIN_COMMENT && comment.length < MIN_COMMENT) throw new BadRequest(`Write a comment about ${name} (at least ${MIN_COMMENT} characters)`);
         if (comment.length > 2000) throw new BadRequest(`The comment about ${name} is too long (2000 characters at most)`);
         return { studentId, stars, comment };
     });
     if (new Set(clean.map((c) => c.studentId)).size !== clean.length) throw new BadRequest("A student is rated twice");
+    // attendance first: every rated student must be marked present or absent
+    const unmarked = s.students.filter((x) => x.attendance === "not_marked" && clean.some((c) => c.studentId === x.id));
+    if (unmarked.length) throw new BadRequest(`Mark ${unmarked.map((x) => x.name).join(", ")} present or absent first`);
 
     await db.transaction(async (tx) => {
         const existing = await tx.select({ id: teacherStudentRatings.id, studentId: teacherStudentRatings.studentId })
@@ -133,7 +138,7 @@ export const saveSessionStudentRatings = async (req: Request, res: Response) => 
             else await tx.insert(teacherStudentRatings).values({ id: randomUUID(), sessionId, studentId: c.studentId, teacherId, stars: c.stars, comment: c.comment });
         }
     });
-    const left = s.students.filter((x) => !x.rating && !clean.some((c) => c.studentId === x.id)).length;
+    const left = s.students.filter((x) => (!x.rating && !clean.some((c) => c.studentId === x.id)) || x.attendance === "not_marked").length;
     return SuccessResponse(res, {
         message: left ? `Saved — ${left} student${left === 1 ? "" : "s"} still to rate in this session` : "Ratings saved",
         missing: left,

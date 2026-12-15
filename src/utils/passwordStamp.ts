@@ -28,7 +28,8 @@ async function stampNow(role: Role, id: string): Promise<string | null> {
     if (hit && Date.now() - hit.at < KEEP_MS) return hit.stamp;
     let hash: string | undefined;
     if (role === "admin" || role === "superadmin" || role === "driver") {
-        [{ hash } = { hash: undefined }] = await db.select({ hash: admins.password }).from(admins).where(eq(admins.id, id)).limit(1);
+        const [a] = await db.select({ hash: admins.password, status: admins.status }).from(admins).where(eq(admins.id, id)).limit(1);
+        hash = a && a.status !== "inactive" ? a.hash : undefined; // a deactivated admin is logged out too
     } else if (role === "teacher") {
         [{ hash } = { hash: undefined }] = await db.select({ hash: teachers.password }).from(teachers).where(eq(teachers.id, id)).limit(1);
     } else if (role === "student") {
@@ -36,7 +37,8 @@ async function stampNow(role: Role, id: string): Promise<string | null> {
     } else {
         return null; // no password kept here for this kind of account: nothing to compare
     }
-    const stamp = hash === undefined ? null : passwordStamp(hash);
+    // an account that is gone (deleted, or a deactivated admin): "" never matches a token's stamp, so its logins end
+    const stamp = hash === undefined ? "" : passwordStamp(hash);
     cache.set(key, { stamp, at: Date.now() });
     if (cache.size > 5000) cache.delete(cache.keys().next().value!);
     return stamp;
@@ -46,7 +48,8 @@ async function stampNow(role: Role, id: string): Promise<string | null> {
 export async function checkPasswordStamp(token: { id?: string; role?: Role; pv?: string }) {
     if (!token?.pv || !token.id || !token.role) return;
     const now = await stampNow(token.role, String(token.id));
-    if (now === null) return; // not an account kept with a password here
+    if (now === null) return; // not a kind of account kept with a password here
+    if (now === "") throw new UnauthorizedError("This account is no longer active — please contact the admin");
     if (now !== token.pv) throw new UnauthorizedError("Your password was changed — please log in again");
 }
 

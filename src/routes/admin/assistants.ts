@@ -2,7 +2,7 @@ import { Router } from "express";
 import { catchAsync } from "../../utils/catchAsync";
 import { requirePermission } from "../../middlewares/requirePermission";
 import {
-    addRisk, assistantOptions, createAssistant, getAssistantBoard, getMyBoard, listAssistants, removeRisk, updateRisk,
+    addRisk, assistantOptions, createAssistant, deleteAssistant, getAssistantBoard, getMyBoard, listAssistants, removeRisk, updateAssistant, updateRisk,
 } from "../../controllers/admin/assistants";
 
 // Users → Assistants (admins): every assistant, one assistant's students / progress / risk zone, new assistants.
@@ -15,6 +15,8 @@ assistantsRouter.post("/risks", requirePermission("assistants", "Edit"), catchAs
 assistantsRouter.put("/risks/:riskId", requirePermission("assistants", "Edit"), catchAsync(updateRisk));
 assistantsRouter.delete("/risks/:riskId", requirePermission("assistants", "Edit"), catchAsync(removeRisk));
 assistantsRouter.get("/:id/board", requirePermission("assistants", "View"), catchAsync(getAssistantBoard));
+assistantsRouter.put("/:id", requirePermission("assistants", "Edit"), catchAsync(updateAssistant));
+assistantsRouter.delete("/:id", requirePermission("assistants", "Delete"), catchAsync(deleteAssistant));
 
 // My students (the assistant): their own students' progress and the risk zone.
 export const myStudentsRouter = Router();

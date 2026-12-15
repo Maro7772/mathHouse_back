@@ -74,6 +74,54 @@ export const createAssistant = async (req: Request, res: Response) => {
     return SuccessResponse(res, { message: `${name} can now log in as an assistant`, id }, 201);
 };
 
+/** the admin account of an assistant (not a super admin, and with the Assistant role), or 404 */
+async function assistantAccount(id: string) {
+    const roleIds = await assistantRoleIds();
+    const [a] = await db.select({ id: admins.id, name: admins.name, email: admins.email, roleId: admins.roleId, type: admins.type })
+        .from(admins).where(eq(admins.id, id)).limit(1);
+    if (!a || a.type === "super_admin" || !a.roleId || !roleIds.includes(a.roleId)) throw new NotFound("Assistant not found");
+    return a;
+}
+
+/** PUT /api/admin/assistants/:id { name, email, phoneNumber, status: "active"|"inactive", password? } → edit an assistant
+ *  (a new password, or "inactive", also ends their logins at once: utils/passwordStamp) */
+export const updateAssistant = async (req: Request, res: Response) => {
+    const a = await assistantAccount(String(req.params.id));
+    if (a.id === req.user?.id) throw new BadRequest("You can't edit your own assistant account here");
+    const name = String(req.body?.name ?? "").trim();
+    const email = String(req.body?.email ?? "").trim().toLowerCase();
+    const phoneNumber = String(req.body?.phoneNumber ?? "").trim();
+    const status = req.body?.status;
+    const password = typeof req.body?.password === "string" ? req.body.password : "";
+    if (name.length < 2) throw new BadRequest("Write the assistant's name");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequest("Write a valid email");
+    if (!phoneNumber) throw new BadRequest("Write the assistant's phone number");
+    if (status !== "active" && status !== "inactive") throw new BadRequest("Choose active or inactive");
+    if (password && password.length < 8) throw new BadRequest("The new password needs at least 8 characters");
+    if (email !== String(a.email).toLowerCase()) {
+        const [taken] = await db.select({ id: admins.id }).from(admins).where(eq(admins.email, email));
+        if (taken && taken.id !== a.id) throw new BadRequest("An admin account with this email already exists");
+    }
+    await db.update(admins).set({
+        name, email, phoneNumber, status, updatedAt: new Date(),
+        ...(password ? { password: await bcrypt.hash(password, 10) } : {}),
+    }).where(eq(admins.id, a.id));
+    return SuccessResponse(res, { message: `${name} was updated` });
+};
+
+/** DELETE /api/admin/assistants/:id → remove an assistant account; their students stay, without an assistant */
+export const deleteAssistant = async (req: Request, res: Response) => {
+    const a = await assistantAccount(String(req.params.id));
+    if (a.id === req.user?.id) throw new BadRequest("You can't delete your own account");
+    const [{ n } = { n: 0 }] = await db.select({ n: sql<number>`COUNT(*)` }).from(Student).where(eq(Student.assistantId, a.id));
+    await db.transaction(async (tx) => {
+        await tx.update(Student).set({ assistantId: null }).where(eq(Student.assistantId, a.id));
+        await tx.delete(admins).where(eq(admins.id, a.id));
+    });
+    const k = num(n);
+    return SuccessResponse(res, { message: `${a.name} was deleted${k ? ` — ${k} student${k === 1 ? "" : "s"} now without an assistant` : ""}` });
+};
+
 // ── the board: one assistant's students, their progress and the risk zone ──
 export type Range = { from: string; to: string } | null;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
