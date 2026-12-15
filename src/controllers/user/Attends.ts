@@ -181,22 +181,25 @@ const resolvePdfs = (
     // session_pdf is always visible to enrolled students
     const resolvedSessionPdf = hasPersonalWorksheet ? studentPdf!.session_pdf : effective.session_pdf;
 
-    // explanation PDF only unlocked after attendance; answers PDF never sent to students
+    // explanation and answers only unlocked after attendance (the answers: the student's own, else the session's)
     let resolvedExplanationPdf: string | null = null;
+    let resolvedAnswersPdf: string | null = null;
     let resolvedMaterials: any[] = [];
     let materialsLocked = true;
 
     if (isAttended) {
         resolvedExplanationPdf = studentPdf?.teacher_explanation_pdf ?? session.teacher_explanation_pdf ?? null;
+        resolvedAnswersPdf = studentPdf?.session_answers_pdf ?? effective.session_answers_pdf ?? null;
 
         if (!hasPersonalWorksheet) {
-            resolvedMaterials = effective.materials.map(m => ({ ...m, session_answers_pdf: undefined }));
+            resolvedMaterials = effective.materials;
         }
         materialsLocked = false;
     }
 
     return {
         session_pdf: resolvedSessionPdf,
+        session_answers_pdf: resolvedAnswersPdf,
         teacher_explanation_pdf: resolvedExplanationPdf,
         materials: resolvedMaterials,
         materialsLocked,

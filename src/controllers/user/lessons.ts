@@ -1,6 +1,6 @@
 import { Request, Response } from "express";
 import { db } from "../../models/connection";
-import { eq, asc, and, inArray, desc, or, isNull } from "drizzle-orm";
+import { eq, asc, and, inArray, desc, or, isNull, isNotNull, gt } from "drizzle-orm";
 import { SuccessResponse } from "../../utils/response";
 import { BadRequest, NotFound } from "../../Errors";
 import { lessons, lessonIdeas, chapters, courses, teachers, semesters, prices, enrolledItems } from "../../models/schema";
@@ -93,6 +93,10 @@ export const getLessonById = async (req: Request, res: Response) => {
         }, 200);
     }
 
+    // the lesson's files (session + answers, PDF or PowerPoint): for students who have the lesson
+    const [files] = await db.select({ session: lessons.session_pdf, answers: lessons.session_answers_pdf })
+        .from(lessons).where(eq(lessons.id, id));
+
     // Fetch ideas for this lesson
     const ideas = await db.select().from(lessonIdeas)
         .where(eq(lessonIdeas.lessonId, id))
@@ -104,9 +108,47 @@ export const getLessonById = async (req: Request, res: Response) => {
         message: "Lesson fetched successfully",
         ...result,
         ideas: resolvedIdeas,
+        files: { session: files?.session ?? null, answers: files?.answers ?? null },
         prices: lessonPrices,
         isLocked: false
     }, 200);
+};
+
+/** The session and answers files of every lesson the student has (course / semester / chapter / lesson enrolment),
+ *  for Class materials: by course and chapter, in their order. */
+export const getMyLessonFiles = async (req: Request, res: Response) => {
+    const studentId = req.user.id;
+    const now = new Date();
+    const enrolled = await db.select({
+        courseId: enrolledItems.courseId, semesterId: enrolledItems.semesterId,
+        chapterId: enrolledItems.chapterId, lessonId: enrolledItems.lessonId,
+    }).from(enrolledItems).where(and(
+        eq(enrolledItems.studentId, studentId),
+        eq(enrolledItems.status, "active"),
+        or(isNull(enrolledItems.expiresAt), gt(enrolledItems.expiresAt, now)),
+    ));
+    const ids = (k: "courseId" | "semesterId" | "chapterId" | "lessonId") => [...new Set(enrolled.map(e => e[k]).filter((x): x is string => !!x))];
+    const [courseIds, semesterIds, chapterIds, lessonIds] = [ids("courseId"), ids("semesterId"), ids("chapterId"), ids("lessonId")];
+    const reach = [
+        courseIds.length ? inArray(lessons.courseId, courseIds) : null,
+        semesterIds.length ? inArray(chapters.semesterId, semesterIds) : null,
+        chapterIds.length ? inArray(lessons.chapterId, chapterIds) : null,
+        lessonIds.length ? inArray(lessons.id, lessonIds) : null,
+    ].filter(Boolean) as any[];
+    if (!reach.length) return SuccessResponse(res, { message: "Lesson files", lessons: [] }, 200);
+
+    const rows = await db.select({
+        id: lessons.id, name: lessons.name, order: lessons.order,
+        session: lessons.session_pdf, answers: lessons.session_answers_pdf,
+        chapter: { id: chapters.id, name: chapters.name, order: chapters.order },
+        course: { id: courses.id, name: courses.name },
+    }).from(lessons)
+        .innerJoin(chapters, eq(lessons.chapterId, chapters.id))
+        .innerJoin(courses, eq(lessons.courseId, courses.id))
+        .where(and(or(...reach), or(isNotNull(lessons.session_pdf), isNotNull(lessons.session_answers_pdf))))
+        .orderBy(asc(courses.name), asc(chapters.order), asc(lessons.order));
+
+    return SuccessResponse(res, { message: "Lesson files", lessons: rows }, 200);
 };
 
 export const getLessonsByChapterId = async (req: Request, res: Response) => {
