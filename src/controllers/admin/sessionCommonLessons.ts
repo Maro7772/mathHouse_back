@@ -1,7 +1,7 @@
 // controllers/admin/sessionCommonLessons.ts
-// Add session → the lessons a group (or several students) have IN COMMON, so the admin doesn't have to
+// Add session → the lessons one student, a group or several students have (in common), so the admin doesn't have to
 // pick a course / chapter first. A lesson is common when every student owns it (an active, unexpired
-// purchase of the lesson, its chapter, its semester or its course). Only lessons that NONE of the
+// purchase of the lesson, its chapter, its semester or its course, or a package of its course). Only lessons that NONE of the
 // students attended yet are listed; the rest are counted in hiddenAttended.
 import { Request, Response } from "express";
 import { sql } from "drizzle-orm";
@@ -28,13 +28,20 @@ export const getCommonLessons = async (req: Request, res: Response) => {
 
     const students = await rows(sql`SELECT id, CONCAT(first_name, ' ', last_name) AS name FROM student WHERE id IN (${inList(studentIds)})`);
 
-    // every lesson each student owns right now
+    // every lesson each student owns right now: bought (lesson / chapter / semester / course), or every lesson of the
+    // course of a package they bought (a completed package payment, not deleted)
     const owned = await rows(sql`
         SELECT DISTINCT e.studentId, l.id AS lessonId
         FROM enrolledItems e
         JOIN lessons l ON l.id = e.lessonId OR l.chapter_id = e.chapterId OR l.course_id = e.courseId
             OR (e.semesterId IS NOT NULL AND l.chapter_id IN (SELECT ch.id FROM chapters ch WHERE ch.semester_id = e.semesterId))
-        WHERE e.studentId IN (${inList(studentIds)}) AND e.status = 'active' AND (e.expiresAt IS NULL OR e.expiresAt > NOW())`);
+        WHERE e.studentId IN (${inList(studentIds)}) AND e.status = 'active' AND (e.expiresAt IS NULL OR e.expiresAt > NOW())
+        UNION
+        SELECT DISTINCT p.studentId, l.id AS lessonId
+        FROM payment p
+        JOIN packages pk ON pk.id = p.packageId
+        JOIN lessons l ON l.course_id = pk.course_id
+        WHERE p.studentId IN (${inList(studentIds)}) AND p.status = 'completed' AND p.isDeleted = 0`);
     const owners = new Map<string, Set<string>>();
     owned.forEach((r) => owners.set(r.lessonId, (owners.get(r.lessonId) || new Set()).add(r.studentId)));
     const common = [...owners.entries()].filter(([, s]) => s.size === studentIds.length).map(([id]) => id);
@@ -43,7 +50,7 @@ export const getCommonLessons = async (req: Request, res: Response) => {
     const ownsNothing = students.filter((s) => !ownsSomething.has(s.id)).map((s) => s.name);
 
     if (!common.length) {
-        return SuccessResponse(res, { students: students.length, courses: [], ownsNothing, sharedTotal: 0, hiddenAttended: 0 });
+        return SuccessResponse(res, { students: students.length, names: students.map((s) => s.name), courses: [], ownsNothing, sharedTotal: 0, hiddenAttended: 0 });
     }
 
     const lessonRows = await rows(sql`
@@ -78,5 +85,5 @@ export const getCommonLessons = async (req: Request, res: Response) => {
         if (!ch) co.chapters.push(ch = { id: l.chapterId, name: l.chapterName, lessons: [] });
         ch.lessons.push({ id: l.id, name: l.name, attended: 0 });
     }
-    return SuccessResponse(res, { students: students.length, courses, ownsNothing, sharedTotal: lessonRows.length, hiddenAttended });
+    return SuccessResponse(res, { students: students.length, names: students.map((s) => s.name), courses, ownsNothing, sharedTotal: lessonRows.length, hiddenAttended });
 };
