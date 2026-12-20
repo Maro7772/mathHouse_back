@@ -5,8 +5,6 @@ import {
     sessions,
     sessionUsers,
     sessionGroups,
-    sessionLessons,
-    sessionAttendance,
     sessionPackageDeductions,
 } from "../../models/schema/admin/Session";
 import { groupStudents } from "../../models/schema/admin/Groups";
@@ -20,7 +18,7 @@ import { cairoNow } from "../../utils/cairoTime";
 
 /**
  * Deducts 1 session from a single student's live balance for a given session,
- * respecting the Re-Explanation rules and avoiding duplicate deductions.
+ * avoiding duplicate deductions.
  */
 export async function deductSingleStudentSession(
     sessionId: string,
@@ -42,46 +40,9 @@ export async function deductSingleStudentSession(
             return { deducted: false, reason: "already_deducted" };
         }
 
-        // 2. Re-Explanation logic:
-        // Do not deduct balance if student already attended all of this session's lessons previously.
-        let shouldDeduct = true;
-        if (sessionRelationalType === "Re-Explanation") {
-            const sessionLessonRows = await db
-                .select({ lessonId: sessionLessons.lessonId })
-                .from(sessionLessons)
-                .where(eq(sessionLessons.sessionId, sessionId));
-
-            const lessonIds = sessionLessonRows.map(r => r.lessonId);
-            if (lessonIds.length > 0) {
-                const previouslyAttendedRows = await db
-                    .select({ lessonId: sessionLessons.lessonId })
-                    .from(sessionAttendance)
-                    .innerJoin(sessionLessons, eq(sessionAttendance.sessionId, sessionLessons.sessionId))
-                    .where(and(
-                        eq(sessionAttendance.studentId, studentId),
-                        eq(sessionAttendance.status, "present"),
-                        sql`${sessionAttendance.sessionId} != ${sessionId}`,
-                        inArray(sessionLessons.lessonId, lessonIds)
-                    ));
-
-                const attendedLessonIdSet = new Set(previouslyAttendedRows.map(r => r.lessonId));
-                if (lessonIds.every(id => attendedLessonIdSet.has(id))) {
-                    shouldDeduct = false;
-                }
-            }
-        }
-
-        if (!shouldDeduct) {
-            // Mark as processed so we don't re-check every run
-            await db.insert(sessionPackageDeductions).values({
-                id: randomUUID(),
-                sessionId,
-                studentId,
-                deductedAt: new Date(),
-                chargeStatus: "free",
-            }).catch(() => {});
-            return { deducted: false, reason: "re_explanation_exempt" };
-        }
+        // 2. Every session counts, also one that repeats a lesson the student already attended
+        // (e.g. they left half way and are booked into the same lesson again). A free session is only
+        // given by the admin (live balance added by hand / a promo code).
 
         // 3. Atomic deduction from student's live balance
         const [result] = await db

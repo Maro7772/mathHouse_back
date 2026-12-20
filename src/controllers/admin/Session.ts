@@ -25,6 +25,11 @@ import { validateAndSavePdf, deleteImage } from "../../utils/handleImages";
 import { resolveSessionMaterials, emptySessionMaterials } from "../../utils/sessionMaterials";
 import { generateMistakesPdfs } from "../../utils/mistakesGenerator";
 import { getLessonIdsBySession, markStudentPresent, refundSessionCharges } from "../../utils/sessionAttendance";
+import { sessionStudentRatings, sessionStudentQuestionRatings } from "../../models/schema/admin/SessionRatingQuestions";
+import { teacherStudentRatings } from "../../models/schema/admin/TeacherStudentRating";
+import { studentCancelRequests } from "../../models/schema/admin/studentPortal";
+import { studentPlanSessions } from "../../models/schema/admin/StudentAvailabilityPlan";
+import { teacherRequests } from "../../models/schema/admin/teacherPortal";
 
 // Selections
 export const selectCategory = async (req: Request, res: Response) => {
@@ -1029,13 +1034,18 @@ export const updateSession = async (req: Request, res: Response) => {
             throw new BadRequest("scheduleType must be 'once' or 'repeat'");
         }
 
-        if (effectiveScheduleType === "once") {
-            const date = sessionDate ?? currentSession.sessionDate;
+        // A weekly series is saved as one row per class, so editing one row without weekly days
+        // means "change this class only" (its date and time); it stays part of its series.
+        const editOneClass = effectiveScheduleType === "once"
+            || (!(Array.isArray(recurringDays) && recurringDays.length > 0) && !startDate && !endDate);
+        if (editOneClass) {
+            const current = currentSession.sessionDate ?? currentSession.startDate;
+            const date = sessionDate ?? (current ? ymd(current) : null);
             const from = timeFrom    ?? currentSession.timeFrom;
             const to   = timeTo      ?? currentSession.timeTo;
 
             if (!date || !from || !to) {
-                throw new BadRequest("sessionDate, timeFrom, and timeTo are required for one-time sessions");
+                throw new BadRequest("The class date and its from / to times are required");
             }
             if (new Date(`${date}T${from}`) >= new Date(`${date}T${to}`)) {
                 throw new BadRequest("timeFrom must be before timeTo");
@@ -1407,9 +1417,11 @@ export const deleteSession = async (req: Request, res: Response) => {
 
     const targetSession = sessionExists[0];
     let sessionIdsToDelete = [id];
+    // ?scope=one deletes only this class of a weekly series; otherwise the whole series goes
+    const onlyThisClass = String(req.query.scope || "") === "one";
 
     // If it's a repeated session, find all related sessions in the same series
-    if (targetSession.scheduleType === "repeat" && targetSession.startDate && targetSession.endDate) {
+    if (!onlyThisClass && targetSession.scheduleType === "repeat" && targetSession.startDate && targetSession.endDate) {
         const relatedSessions = await db.select({ id: sessions.id })
             .from(sessions)
             .where(and(
@@ -1426,13 +1438,26 @@ export const deleteSession = async (req: Request, res: Response) => {
     await db.transaction(async (tx) => {
         // Give back live sessions already taken for these sessions (students who did not attend)
         refunded = await refundSessionCharges(tx, sessionIdsToDelete);
-        // Delete related entities for all targeted sessions first due to foreign key constraints
-        await tx.delete(sessionUsers).where(inArray(sessionUsers.sessionId, sessionIdsToDelete));
-        await tx.delete(sessionGroups).where(inArray(sessionGroups.sessionId, sessionIdsToDelete));
-        await tx.delete(sessionLessons).where(inArray(sessionLessons.sessionId, sessionIdsToDelete));
-        await tx.delete(sessionRatings).where(inArray(sessionRatings.sessionId, sessionIdsToDelete));
-        await tx.delete(sessionAttendance).where(inArray(sessionAttendance.sessionId, sessionIdsToDelete));
-        await tx.delete(sessionStudentPdfs).where(inArray(sessionStudentPdfs.sessionId, sessionIdsToDelete));
+        // Remove everything that points at these sessions, so they disappear for students and teachers too.
+        // Done by hand (not left to ON DELETE CASCADE) because the live database's foreign keys may differ.
+        const ids = sessionIdsToDelete;
+        const studentRatingIds = (await tx.select({ id: sessionStudentRatings.id }).from(sessionStudentRatings)
+            .where(inArray(sessionStudentRatings.sessionId, ids))).map((r) => r.id);
+        if (studentRatingIds.length) {
+            await tx.delete(sessionStudentQuestionRatings).where(inArray(sessionStudentQuestionRatings.sessionStudentRatingId, studentRatingIds));
+        }
+        await tx.delete(sessionStudentRatings).where(inArray(sessionStudentRatings.sessionId, ids));   // students' ratings of the class
+        await tx.delete(teacherStudentRatings).where(inArray(teacherStudentRatings.sessionId, ids));   // the teacher's ratings of students
+        await tx.delete(sessionRatings).where(inArray(sessionRatings.sessionId, ids));
+        await tx.delete(sessionAttendance).where(inArray(sessionAttendance.sessionId, ids));
+        await tx.delete(sessionPackageDeductions).where(inArray(sessionPackageDeductions.sessionId, ids));
+        await tx.delete(studentCancelRequests).where(inArray(studentCancelRequests.sessionId, ids));
+        await tx.delete(studentPlanSessions).where(inArray(studentPlanSessions.sessionId, ids));
+        await tx.update(teacherRequests).set({ sessionId: null }).where(inArray(teacherRequests.sessionId, ids));
+        await tx.delete(sessionStudentPdfs).where(inArray(sessionStudentPdfs.sessionId, ids));
+        await tx.delete(sessionUsers).where(inArray(sessionUsers.sessionId, ids));
+        await tx.delete(sessionGroups).where(inArray(sessionGroups.sessionId, ids));
+        await tx.delete(sessionLessons).where(inArray(sessionLessons.sessionId, ids));
         // Final delete of the target sessions
         await tx.delete(sessions).where(inArray(sessions.id, sessionIdsToDelete));
     });

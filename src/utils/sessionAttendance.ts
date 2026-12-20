@@ -36,32 +36,12 @@ export async function getLessonIdsBySession(sessionIds: string[], runner: Tx | t
     return map;
 }
 
-/** Re-Explanation is free when the student already attended every one of its lessons in other sessions. */
-export async function isFreeReExplanation(
-    runner: Tx | typeof db,
-    studentId: string,
-    session: { id: string; sessionRelationalType: string | null },
-    sessionLessonIds: string[],
-) {
-    if (session.sessionRelationalType !== "Re-Explanation" || sessionLessonIds.length === 0) return false;
-    const rows = await runner
-        .select({ lessonId: sessionLessons.lessonId })
-        .from(sessionAttendance)
-        .innerJoin(sessionLessons, eq(sessionAttendance.sessionId, sessionLessons.sessionId))
-        .where(and(
-            eq(sessionAttendance.studentId, studentId),
-            eq(sessionAttendance.status, "present"),
-            sql`${sessionAttendance.sessionId} != ${session.id}`,
-            inArray(sessionLessons.lessonId, sessionLessonIds)
-        ));
-    const attended = new Set(rows.map(r => r.lessonId));
-    return sessionLessonIds.every(id => attended.has(id));
-}
-
 /**
  * Charges a student for one session, at most once (a session_package_deductions row is the proof).
+ * Every session counts, also one that repeats a lesson the student already attended (e.g. they left
+ * half way and are booked into the same lesson again). A free session is only given by the admin
+ * (adding live balance by hand / a promo code). Old "free" rows are kept as history.
  *  - already charged (by the 24h job, Join, teacher or admin) → nothing happens
- *  - free Re-Explanation → recorded as "free"
  *  - balance > 0 → 1 is taken, recorded as "paid"
  *  - balance 0 → `allowUnpaid` (teacher/admin) records "unpaid"; otherwise (student Join) it is refused
  */
@@ -80,18 +60,14 @@ export async function chargeForSession(
     if (existing) return { status: existing.chargeStatus as ChargeStatus, newCharge: false };
 
     let status: ChargeStatus;
-    if (await isFreeReExplanation(tx, studentId, session, sessionLessonIds)) {
-        status = "free";
-    } else {
-        // atomic: never goes below 0, and no race between checking and taking
-        const [result] = await tx
-            .update(Student)
-            .set({ livebalance: sql`${Student.livebalance} - 1` })
-            .where(and(eq(Student.id, studentId), sql`${Student.livebalance} > 0`));
-        if (((result as any)?.affectedRows ?? 0) > 0) status = "paid";
-        else if (allowUnpaid) status = "unpaid";
-        else throw new BadRequest("Insufficient live balance");
-    }
+    // atomic: never goes below 0, and no race between checking and taking
+    const [result] = await tx
+        .update(Student)
+        .set({ livebalance: sql`${Student.livebalance} - 1` })
+        .where(and(eq(Student.id, studentId), sql`${Student.livebalance} > 0`));
+    if (((result as any)?.affectedRows ?? 0) > 0) status = "paid";
+    else if (allowUnpaid) status = "unpaid";
+    else throw new BadRequest("Insufficient live balance");
 
     await tx.insert(sessionPackageDeductions).values({
         id: randomUUID(),
@@ -127,7 +103,7 @@ export async function markStudentPresent(
         await tx.insert(sessionUsers).values({ id: randomUUID(), sessionId: session.id, studentId });
     }
 
-    // 2. Charge (before attendance, so the Re-Explanation check doesn't see this session as attended)
+    // 2. Charge
     const charge = await chargeForSession(tx, studentId, session, sessionLessonIds, { allowUnpaid });
 
     // 3. Attendance
