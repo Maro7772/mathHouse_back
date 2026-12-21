@@ -51,16 +51,26 @@ const chapterDetailedQuery = () =>
         .leftJoin(teachers, eq(chapters.teacherId, teachers.id))
         .leftJoin(semesters, eq(chapters.semesterId, semesters.id));
 
+/** Is there already a chapter with this name in this course and semester (ignoring `exceptId`)? */
+async function chapterNameTaken(name: string, courseId: string, semesterId: string | null, exceptId?: string) {
+    const rows = await db.select({ id: chapters.id }).from(chapters).where(and(
+        eq(chapters.courseId, courseId),
+        semesterId ? eq(chapters.semesterId, semesterId) : sql`${chapters.semesterId} IS NULL`,
+        sql`TRIM(LOWER(${chapters.name})) = TRIM(LOWER(${name}))`,
+        exceptId ? sql`${chapters.id} <> ${exceptId}` : sql`1 = 1`,
+    ));
+    return rows.length > 0;
+}
+
 export const createChapter = async (req: Request, res: Response) => {
     const { name, courseId, semesterId, description, image, teacherId, preRequisition, whatYouGain, pricePlans } = req.body;
     if (!name || !courseId) {
         throw new BadRequest("Name and Course ID are required");
     }
     // validation of price plans
-    if (!pricePlans || pricePlans.length === 0) {
-        throw new BadRequest("Price Plans are required");
-    }
-    for (const plan of pricePlans) {
+    // price plans are optional: prices can be set later (Store → Courses)
+    const plans: any[] = Array.isArray(pricePlans) ? pricePlans : [];
+    for (const plan of plans) {
         if (plan.hasDiscount) {
             if (Number(plan.discountEgp) > Number(plan.priceEgp)) {
                 throw new BadRequest(`EGP Discount cannot be greater than price in plan: ${plan.label}`);
@@ -70,9 +80,9 @@ export const createChapter = async (req: Request, res: Response) => {
             }
         }
     }
-    const existingChapter = await db.select().from(chapters).where(eq(chapters.name, name));
-    if (existingChapter.length > 0) {
-        throw new BadRequest("Chapter already exists");
+    // the same name is fine in another course (or another semester); only one per course + semester
+    if (await chapterNameTaken(name, courseId, semesterId || null)) {
+        throw new BadRequest("A chapter with this name already exists in this course");
     }
     const existingCourse = await db.select().from(courses).where(eq(courses.id, courseId));
     if (existingCourse.length === 0) {
@@ -125,7 +135,7 @@ export const createChapter = async (req: Request, res: Response) => {
             order: nextOrder,
         });
 
-        const priceValues = pricePlans.map((plan: any, index: number) => ({
+        const priceValues = plans.map((plan: any, index: number) => ({
             id: randomUUID(),
             targetId: chapterId,
             targetType: "chapter" as const,
@@ -138,7 +148,7 @@ export const createChapter = async (req: Request, res: Response) => {
             hasDiscount: plan.hasDiscount || false,
             isDefault: index === 0,
         }));
-        await tx.insert(prices).values(priceValues);
+        if (priceValues.length) await tx.insert(prices).values(priceValues);
     });
 
     return SuccessResponse(res, { message: "Chapter created successfully", order: nextOrder }, 200);
@@ -270,11 +280,15 @@ export const updateChapter = async (req: Request, res: Response) => {
         }
     }
 
-    // If name is being changed, check for duplicates
-    if (name && name !== existingChapter.name) {
-        const duplicate = await db.select().from(chapters).where(eq(chapters.name, name));
-        if (duplicate.length > 0) {
-            throw new BadRequest("A chapter with this name already exists");
+    // Name, course or semester changing: the name must stay unique inside its course + semester
+    // (the same name in another course is fine)
+    {
+        const effName = name || existingChapter.name;
+        const effCourse = courseId || existingChapter.courseId;
+        const effSemester = semesterId !== undefined ? (semesterId || null) : existingChapter.semesterId;
+        const changing = effName !== existingChapter.name || effCourse !== existingChapter.courseId || effSemester !== existingChapter.semesterId;
+        if (changing && await chapterNameTaken(effName, effCourse, effSemester, existingChapter.id)) {
+            throw new BadRequest("A chapter with this name already exists in this course");
         }
     }
 

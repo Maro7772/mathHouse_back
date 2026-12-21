@@ -550,7 +550,7 @@ import { db } from "../../models/connection";
 import { enrolledItems, courses, chapters, lessons, semesters, wallet, walletTransaction, paymentMethod, payment, teachers } from "../../models/schema";
 import { prices } from "../../models/schema/admin/prices";
 import { Student } from "../../models/schema/admin/Student";
-import { eq, and, or, inArray, aliasedTable, sql, count , isNull} from "drizzle-orm";
+import { eq, and, or, inArray, aliasedTable, sql, count , isNull, asc} from "drizzle-orm";
 import { SuccessResponse } from "../../utils/response";
 import { BadRequest, NotFound } from "../../Errors";
 import { validateAndSaveLogo } from "../../utils/handleImages";
@@ -1084,7 +1084,7 @@ export const getEnrolledCourseById = async (req: Request, res: Response) => {
         .leftJoin(chapters, eq(semesters.id, chapters.semesterId))
         .leftJoin(lessons,  eq(chapters.id,  lessons.chapterId))
         .where(eq(semesters.courseId, courseId))
-        .orderBy(semesters.id, chapters.id, lessons.id);
+        .orderBy(asc(semesters.createdAt), asc(chapters.order), asc(lessons.order)); // the admin order
 
     return SuccessResponse(res, { message: "Course content retrieved", content: courseContent }, 200);
 };

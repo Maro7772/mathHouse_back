@@ -3,7 +3,7 @@ import { courses } from "../../models/schema/admin/courses";
 import { db } from "../../models/connection";
 import { category, teachers, chapters, courseTeachers, semesters, Student, grade, enrolledItems } from "../../models/schema";
 import { prices } from "../../models/schema/admin/prices";
-import { eq, count, inArray, and, or, desc, isNull } from "drizzle-orm";
+import { eq, count, inArray, and, or, desc, asc, isNull } from "drizzle-orm";
 import { SuccessResponse } from "../../utils/response";
 import { BadRequest } from "../../Errors/BadRequest";
 import { checkAccess } from "../../utils/accessControl";
@@ -114,7 +114,8 @@ export const getCourseById = async (req: Request, res: Response) => {
         name: semesters.name,
     })
         .from(semesters)
-        .where(eq(semesters.courseId, id));
+        .where(eq(semesters.courseId, id))
+        .orderBy(asc(semesters.createdAt), asc(semesters.name));
 
     const hasAccess = await checkAccess(req.user.id, {
         courseId: id

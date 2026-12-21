@@ -70,10 +70,9 @@ export const createLesson = async (req: Request, res: Response) => {
     }
 
     // validation of price plans
-    if (!pricePlans || pricePlans.length === 0) {
-        throw new BadRequest("Price Plans are required");
-    }
-    for (const plan of pricePlans) {
+    // price plans are optional: prices can be set later (Store → Courses)
+    const plans: any[] = Array.isArray(pricePlans) ? pricePlans : [];
+    for (const plan of plans) {
         if (plan.hasDiscount) {
             if (Number(plan.discountEgp) > Number(plan.priceEgp)) {
                 throw new BadRequest(`EGP Discount cannot be greater than price in plan: ${plan.label}`);
@@ -142,7 +141,7 @@ export const createLesson = async (req: Request, res: Response) => {
             order: nextOrder,
         });
 
-        const priceValues = pricePlans.map((plan: any, index: number) => ({
+        const priceValues = plans.map((plan: any, index: number) => ({
             id: randomUUID(),
             targetId: lessonId,
             targetType: "lesson" as const,
@@ -155,7 +154,7 @@ export const createLesson = async (req: Request, res: Response) => {
             hasDiscount: plan.hasDiscount || false,
             isDefault: index === 0,
         }));
-        await tx.insert(prices).values(priceValues);
+        if (priceValues.length) await tx.insert(prices).values(priceValues);
     });
 
     return SuccessResponse(res, { message: "Lesson created successfully", order: nextOrder }, 200);

@@ -10,6 +10,7 @@ import {
     deleteChapter
 } from "../../controllers/admin/chapters";
 import { getSemestersByCourseId } from "../../controllers/admin/semester";
+import { copyChapter } from "../../controllers/admin/chapterCopy";
 import { catchAsync } from "../../utils/catchAsync";
 import { requirePermission } from "../../middlewares/requirePermission";
 
@@ -26,6 +27,8 @@ router.get("/:id",                   requirePermission("chapters", "View"),   ca
 
 // ── Create ────────────────────────────────────────────────────────────────
 router.post("/",                  requirePermission("chapters", "Add"),    catchAsync(createChapter));
+// copy a chapter (lessons, files, ideas, questions, quizzes, prices) into any course / semester
+router.post("/:id/copy",          requirePermission("chapters", "Add"),    catchAsync(copyChapter));
 
 // ── Update ────────────────────────────────────────────────────────────────
 router.put("/:id",                requirePermission("chapters", "Edit"),   catchAsync(updateChapter));

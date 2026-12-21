@@ -32,6 +32,7 @@ const readPdf = (req: any, res: any, next: any) => pdfUpload(req, res, (err: any
     next(err instanceof BadRequest ? err : new BadRequest(err?.message || "Could not read the file"));
 });
 import { requirePermission } from "../../middlewares/requirePermission";
+import { copyLesson } from "../../controllers/admin/chapterCopy";
 
 const router = Router();
 
@@ -45,6 +46,8 @@ router.get("/chapter/:chapterId",  requirePermission("lessons", "View"),   catch
 router.get("/:id",                 requirePermission("lessons", "View"),   catchAsync(getLessonById));
 
 router.post("/",                   requirePermission("lessons", "Add"),    catchAsync(createLesson));
+// copy a lesson (prices, files, ideas, questions, its quizzes) into any chapter of any course
+router.post("/:id/copy",           requirePermission("lessons", "Add"),    catchAsync(copyLesson));
 
 router.put("/:id",                 requirePermission("lessons", "Edit"),   catchAsync(updateLesson));
 router.patch("/swap-order",        requirePermission("lessons", "Edit"),   catchAsync(swapLessonOrder));

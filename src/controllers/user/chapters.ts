@@ -137,7 +137,7 @@ export const getChapterById = async (req: Request, res: Response) => {
     const chapterLessons = await db.select()
         .from(lessons)
         .where(eq(lessons.chapterId, id))
-        .orderBy(asc(lessons.id));
+        .orderBy(asc(lessons.order), asc(lessons.createdAt)); // the order set in the admin dashboard
 
     const chapterPricePlans = await db
         .select()
