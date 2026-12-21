@@ -25,6 +25,8 @@ export const getPackages = async (req: Request, res: Response) => {
         },
         hasAnswers: packages.hasAnswers,
         answersPrice: packages.answersPrice,
+        priceUsd: packages.priceUsd,               // global price (students abroad)
+        answersPriceUsd: packages.answersPriceUsd,
     }).from(packages)
     .leftJoin(category, eq(packages.categoryId, category.id))
     .leftJoin(courses, eq(packages.courseId, courses.id));

@@ -7,9 +7,10 @@ import { BadRequest } from "../../Errors/BadRequest";
 import crypto from "crypto";
 import { validateAndSaveLogo, handleImageUpdate, deleteImage } from "../../utils/handleImages";
 import { WALLET_METHOD_ID } from "../../utils/walletPay";
+import { cleanAccountCurrency, cleanBankDetails, parseBankDetails } from "../../utils/bankDetails";
 
 export const createPaymentMethod = async (req: Request, res: Response) => {
-    const { name, description, type, isActive, currencies, logo } = req.body;
+    const { name, description, type, isActive, currencies, logo, availableAbroad, bankDetails, accountCurrency } = req.body;
 
     if (!name || !description || !type || !logo) {
         throw new BadRequest("Name, description, type, and logo are required");
@@ -28,6 +29,9 @@ export const createPaymentMethod = async (req: Request, res: Response) => {
         type,
         logo: imageUrl,
         isActive: isActive !== undefined ? isActive : true,
+        availableAbroad: !!availableAbroad, // shown to students outside Egypt (bank transfer)
+        bankDetails: cleanBankDetails(bankDetails) ?? null,       // the account students send money to
+        accountCurrency: cleanAccountCurrency(accountCurrency) ?? null,
     });
 
     if (currencies && Array.isArray(currencies) && currencies.length > 0) {
@@ -48,7 +52,7 @@ export const createPaymentMethod = async (req: Request, res: Response) => {
 
 export const updatePaymentMethod = async (req: Request, res: Response) => {
     const { id } = req.params;
-    const { name, description, type, isActive, currencies, logo } = req.body;
+    const { name, description, type, isActive, currencies, logo, availableAbroad, bankDetails, accountCurrency } = req.body;
 
     if (!id) {
         throw new BadRequest("Payment method id is required");
@@ -67,6 +71,9 @@ export const updatePaymentMethod = async (req: Request, res: Response) => {
         type: type || existing[0].type,
         logo: updatedLogoUrl as string,
         isActive: isActive !== undefined ? isActive : existing[0].isActive,
+        availableAbroad: availableAbroad !== undefined ? !!availableAbroad : existing[0].availableAbroad,
+        ...(bankDetails !== undefined ? { bankDetails: cleanBankDetails(bankDetails) ?? null } : {}),
+        ...(accountCurrency !== undefined ? { accountCurrency: cleanAccountCurrency(accountCurrency) ?? null } : {}),
     }).where(eq(paymentMethod.id, id));
 
     if (currencies && Array.isArray(currencies)) {
@@ -124,6 +131,7 @@ export const getAllPaymentMethods = async (req: Request, res: Response) => {
 
     const data = methods.map(method => ({
         ...method,
+        bankDetails: parseBankDetails(method.bankDetails),
         currencies: methodCurrencies
             .filter(mc => mc.paymentMethodId === method.id)
             .map(mc => mc.currency)
@@ -154,6 +162,7 @@ export const getPaymentMethodById = async (req: Request, res: Response) => {
 
     const data = {
         ...existing[0],
+        bankDetails: parseBankDetails(existing[0].bankDetails),
         currencies: methodCurrencies.map(mc => mc.currency).filter(c => c !== null)
     };
 

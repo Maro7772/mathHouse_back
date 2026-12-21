@@ -1,3 +1,4 @@
+import { studentRegion, abroadAmounts } from "../../utils/region";
 import { Request, Response } from "express";
 import { randomUUID } from "crypto";
 import { BadRequest, NotFound, UnauthorizedError } from '../../Errors';
@@ -12,6 +13,7 @@ import { promoCodesUsers } from "../../models/schema";
 import { WALLET_METHOD_ID, ensureWalletMethod, takeFromWallet } from "../../utils/walletPay";
 
 import { samePhone } from "../../utils/phone";
+import { parseBankDetails } from "../../utils/bankDetails";
 const getAuthenticatedStudentId = (req: Request) => {
     const studentId = req.user?.id;
     if (!studentId) throw new UnauthorizedError('Student not logged in');
@@ -71,8 +73,9 @@ export const creditPackageBalance = async (studentId: string, packageId: string,
 };
 
 export const requestPackageBuy = async (req: Request, res: Response) => {
-    const { packageId, paymentMethodId, receiptImg, buyAnswersAddon, promoCode } = req.body;
+    const { packageId, paymentMethodId, receiptImg, buyAnswersAddon, includedAnswers, isUpgrade, promoCode } = req.body;
     const studentId = getAuthenticatedStudentId(req);
+    const region = studentRegion(req); // Egypt: EGP price; abroad: USD price, bank transfer only
 
     if (!packageId || !paymentMethodId || !receiptImg) {
         throw new BadRequest("Package ID, Payment Method ID, and receipt image are required");
@@ -86,6 +89,8 @@ export const requestPackageBuy = async (req: Request, res: Response) => {
         number: packages.number,
         hasAnswers: packages.hasAnswers,
         answersPrice: packages.answersPrice,
+        priceUsd: packages.priceUsd,
+        answersPriceUsd: packages.answersPriceUsd,
         duration: packages.duration,
     }).from(packages).where(eq(packages.id, packageId)).limit(1);
 
@@ -153,6 +158,8 @@ export const requestPackageBuy = async (req: Request, res: Response) => {
         name: paymentMethod.name,
         isActive: paymentMethod.isActive,
         type: paymentMethod.type,
+        availableAbroad: paymentMethod.availableAbroad,
+        accountCurrency: paymentMethod.accountCurrency,
     }).from(paymentMethod).where(eq(paymentMethod.id, paymentMethodId)).limit(1);
 
     if (!existingPaymentMethod) throw new NotFound("Payment method not found");
@@ -160,6 +167,7 @@ export const requestPackageBuy = async (req: Request, res: Response) => {
     if (existingPaymentMethod.type !== "Manual") {
         throw new BadRequest("Use the automatic recharge endpoint for automatic payment methods");
     }
+    if (region.abroad && !existingPaymentMethod.availableAbroad) throw new BadRequest("Outside Egypt, please pay by bank transfer");
 
     const [existingStudent] = await db.select({
         id: Student.id,
@@ -176,15 +184,21 @@ export const requestPackageBuy = async (req: Request, res: Response) => {
     const [existingParent] = await db.select({ id: parents.id }).from(parents).where(samePhone(parents.phoneNumber, existingStudent.parentphone)).limit(1);
     if (!existingParent) throw new NotFound("Parent not found");
 
-    let finalAmount = Number(existingPackage.price);
+    // the package price for where the student is (abroad: the global USD price)
+    const basePrice = Number(region.abroad ? existingPackage.priceUsd : existingPackage.price) || 0;
+    const addonPrice = Number(region.abroad ? existingPackage.answersPriceUsd : existingPackage.answersPrice) || 0;
+    if (region.abroad && basePrice <= 0 && Number(existingPackage.price) > 0) throw new BadRequest("This package has no price for your country yet");
+    let finalAmount = basePrice;
     let answersIncluded = false;
+    // the site sends includedAnswers (the wallet route buyAnswersAddon); an upgrade request is left as it was
+    const wantsAddon = buyAnswersAddon === true || (includedAnswers === true && !isUpgrade);
 
     if (existingPackage.type === "exam") {
         if (existingPackage.hasAnswers) {
             answersIncluded = true;
-        } else if (buyAnswersAddon === true) {
+        } else if (wantsAddon) {
             answersIncluded = true;
-            finalAmount += Number(existingPackage.answersPrice || 0);
+            finalAmount += addonPrice;
         }
     }
 
@@ -193,8 +207,13 @@ export const requestPackageBuy = async (req: Request, res: Response) => {
         const promo = await validatePromoCode(promoCode, studentId, { packageId });
         appliedPromoCodeId = promo.id;
         const discountVal = finalAmount * (promo.discountAmount / 100);
-        finalAmount = Math.round(Math.max(0, finalAmount - discountVal));
+        finalAmount = region.abroad
+            ? Math.round(Math.max(0, finalAmount - discountVal) * 100) / 100
+            : Math.round(Math.max(0, finalAmount - discountVal));
     }
+    const recorded = region.abroad
+        ? await abroadAmounts(finalAmount, region, existingPaymentMethod.accountCurrency)
+        : { currency: "EGP", currencyAmount: finalAmount, egpAmount: finalAmount };
 
     const savedReceiptImg = await validateAndSaveLogo(req, receiptImg, 'payment_receipts');
 
@@ -203,7 +222,9 @@ export const requestPackageBuy = async (req: Request, res: Response) => {
         parentId: existingParent.id,
         purpose: "purchase",
         paymentMethodId: paymentMethodId,
-        amount: finalAmount,
+        amount: recorded.egpAmount,
+        currency: recorded.currency,
+        currencyAmount: String(recorded.currencyAmount),
         receiptImg: savedReceiptImg,
         source: "student",
         packageId: packageId,
@@ -243,6 +264,7 @@ async function assertCanBuyPackage(studentId: string, pkg: { id: string; type: s
 export const buyPackageWithWallet = async (req: Request, res: Response) => {
     const studentId = getAuthenticatedStudentId(req);
     const { packageId, promoCode } = req.body;
+    if (studentRegion(req).abroad) throw new BadRequest("Outside Egypt, please pay by bank transfer");
     const wantsAnswers = req.body.buyAnswersAddon === true || req.body.includedAnswers === true;
     if (!packageId) throw new BadRequest("Package ID is required");
 
@@ -286,6 +308,7 @@ export const buyPackageWithWallet = async (req: Request, res: Response) => {
 
 export const initiateAutomaticPackageBuy = async (req: Request, res: Response) => {
     const { packageId, paymentMethodId, buyAnswersAddon, promoCode } = req.body;
+    if (studentRegion(req).abroad) throw new BadRequest("Outside Egypt, please pay by bank transfer");
     const studentId = getAuthenticatedStudentId(req);
 
     if (!packageId || !paymentMethodId) {
@@ -478,6 +501,8 @@ export const getPackageBuyHistory = async (req: Request, res: Response) => {
         .select({
             id: payment.id,
             amount: payment.amount,
+            currency: payment.currency,              // what the student paid in (abroad: their currency)
+            currencyAmount: payment.currencyAmount,
             status: payment.status,
             includedAnswers: payment.includedAnswers,
             createdAt: payment.createdAt,
@@ -517,16 +542,24 @@ export const getPackageBuyHistory = async (req: Request, res: Response) => {
 };
 
 export const selectPaymentMethods = async (req: Request, res: Response) => {
+    // outside Egypt only the methods marked "Show to students abroad" (bank transfer), and never card/Paymob
+    const abroad = studentRegion(req).abroad;
     const paymentMethods = await db.select({
         id: paymentMethod.id,
         name: paymentMethod.name,
         type: paymentMethod.type,
         logo: paymentMethod.logo,
         isActive: paymentMethod.isActive,
-    }).from(paymentMethod).where(and(eq(paymentMethod.isActive, true), sql`${paymentMethod.id} <> ${WALLET_METHOD_ID}`));
+        bankDetails: paymentMethod.bankDetails,         // bank transfer: the account to send to
+        accountCurrency: paymentMethod.accountCurrency, // …and the currency to send in
+    }).from(paymentMethod).where(and(
+        eq(paymentMethod.isActive, true),
+        sql`${paymentMethod.id} <> ${WALLET_METHOD_ID}`,
+        abroad ? and(eq(paymentMethod.availableAbroad, true), eq(paymentMethod.type, "Manual")) : undefined,
+    ));
 
     return SuccessResponse(res, {
         message: 'Active payment methods retrieved successfully',
-        paymentMethods,
+        paymentMethods: paymentMethods.map((m) => ({ ...m, bankDetails: parseBankDetails(m.bankDetails) })),
     });
 };

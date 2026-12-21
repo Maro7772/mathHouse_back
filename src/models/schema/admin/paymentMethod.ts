@@ -1,4 +1,4 @@
-import { mysqlTable, varchar, char, timestamp, mysqlEnum, boolean } from "drizzle-orm/mysql-core";
+import { mysqlTable, varchar, char, timestamp, mysqlEnum, boolean, text } from "drizzle-orm/mysql-core";
 import { sql } from "drizzle-orm";
 import { Currency } from "./currency";
 
@@ -9,6 +9,12 @@ export const paymentMethod = mysqlTable("paymentMethod", {
     type: mysqlEnum("type", ["Manual", "Automatic"]).notNull(),
     logo: varchar("logo", { length: 255 }).notNull(),
     isActive: boolean("isActive").notNull().default(true),
+    // shown to students outside Egypt (they pay the USD price in their currency, by bank transfer only)
+    availableAbroad: boolean("available_abroad").notNull().default(false),
+    // bank transfer: the receiving account shown to the student (JSON text — utils/bankDetails.ts) and the
+    // account's currency; abroad, the student is asked to send the price in this currency
+    bankDetails: text("bank_details"),
+    accountCurrency: varchar("account_currency", { length: 3 }),
     createdAt: timestamp("createdAt").defaultNow(),
     updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow(),
 });

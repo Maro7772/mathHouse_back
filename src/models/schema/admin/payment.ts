@@ -1,4 +1,4 @@
-import { mysqlTable, char, int, timestamp, mysqlEnum, boolean } from "drizzle-orm/mysql-core";
+import { mysqlTable, char, int, timestamp, mysqlEnum, boolean, varchar, decimal } from "drizzle-orm/mysql-core";
 import { sql } from "drizzle-orm";
 import { paymentMethod } from "./paymentMethod";
 import { Student } from "./Student";
@@ -19,6 +19,9 @@ export const payment = mysqlTable("payment", {
     packageId: char("packageId", { length: 36 }).references(() => packages.id, { onDelete: "cascade" }),
     promoCodeId: char("promoCodeId", { length: 255 }).references(() => promoCodes.id, { onDelete: "set null" }),
     includedAnswers: boolean("includedAnswers").default(false).notNull(), 
+    // what the student saw and pays: EGP in Egypt; abroad the USD price in their currency (amount stays the EGP equivalent, for reports)
+    currency: varchar("currency", { length: 3 }).notNull().default("EGP"),
+    currencyAmount: decimal("currency_amount", { precision: 12, scale: 2 }),
     reason: char("reason", { length: 255 }),
     isDeleted: boolean("isDeleted").default(false).notNull(),
     deletedAt: timestamp("deletedAt"),

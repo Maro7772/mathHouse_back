@@ -95,7 +95,9 @@ export const createPackage = async (req: Request, res: Response) => {
         price,
         duration,
         hasAnswers = false,      
-        answersPrice = "0"       
+        answersPrice = "0",
+        priceUsd = "0",          // global price for students abroad
+        answersPriceUsd = "0",
     } = req.body;
 
     if (!name || !type || !categoryId || !courseId || !number || !price || !duration) {
@@ -118,7 +120,9 @@ export const createPackage = async (req: Request, res: Response) => {
         price: String(price),
         duration: Number(duration),
         hasAnswers: finalHasAnswers,
-        answersPrice: finalAnswersPrice
+        answersPrice: finalAnswersPrice,
+        priceUsd: String(Number(priceUsd) || 0),
+        answersPriceUsd: type === "exam" ? String(Number(answersPriceUsd) || 0) : "0",
     });
 
     SuccessResponse(res, { id, message: "Package with custom price-flow created successfully" }, 201);
@@ -151,8 +155,10 @@ export const getAllPackages = async (req: Request, res: Response) => {
             courseName: courses.name,
             number: packages.number,
             price: packages.price,
+            priceUsd: packages.priceUsd,
             hasAnswers: packages.hasAnswers,
             answersPrice: packages.answersPrice,
+            answersPriceUsd: packages.answersPriceUsd,
             duration: packages.duration,
         })
         .from(packages)
@@ -179,8 +185,10 @@ export const getPackageById = async (req: Request, res: Response) => {
             courseName: courses.name,
             number: packages.number,
             price: packages.price,
+            priceUsd: packages.priceUsd,
             hasAnswers: packages.hasAnswers,
             answersPrice: packages.answersPrice,
+            answersPriceUsd: packages.answersPriceUsd,
             duration: packages.duration,
         })
         .from(packages)
@@ -206,7 +214,9 @@ export const updatePackage = async (req: Request, res: Response) => {
         price,
         duration,
         hasAnswers,
-        answersPrice
+        answersPrice,
+        priceUsd,
+        answersPriceUsd,
     } = req.body;
 
     const [existing] = await db
@@ -229,6 +239,8 @@ export const updatePackage = async (req: Request, res: Response) => {
             duration: Number(duration),
             hasAnswers: type === "exam" ? Boolean(hasAnswers) : false,
             answersPrice: type === "exam" ? String(answersPrice) : "0",
+            ...(priceUsd !== undefined ? { priceUsd: String(Number(priceUsd) || 0) } : {}),
+            ...(answersPriceUsd !== undefined ? { answersPriceUsd: type === "exam" ? String(Number(answersPriceUsd) || 0) : "0" } : {}),
             updatedAt: new Date()
         })
         .where(eq(packages.id, id));

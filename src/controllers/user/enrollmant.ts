@@ -558,6 +558,7 @@ import { createPaymobCheckoutSession } from "../../utils/paymob";
 import { validatePromoCode } from "../../utils/promoCodeValidation";
 import { promoCodesUsers } from "../../models/schema";
 import { WALLET_METHOD_ID, ensureWalletMethod, takeFromWallet } from "../../utils/walletPay";
+import { studentRegion, abroadAmounts } from "../../utils/region";
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -581,8 +582,16 @@ async function resolveEnrollmentItems(
     tx: any,
     coursesPayload: any[],
     chaptersPayload: any[],
-    lessonsPayload: any[]
+    lessonsPayload: any[],
+    abroad = false,
 ): Promise<{ itemsToEnroll: any[]; totalPrice: number }> {
+    // Egypt pays the local EGP price; abroad the global USD price (see utils/region.ts)
+    const planPrice = (plan: any) => {
+        if (!abroad) return Number(plan.totalPriceEgp || 0);
+        const usd = Number(plan.totalPriceUsd || 0);
+        if (usd <= 0 && Number(plan.totalPriceEgp || 0) > 0) throw new BadRequest("This item has no price for your country yet");
+        return usd;
+    };
     let totalPrice = 0;
     const itemsToEnroll: any[] = [];
 
@@ -601,7 +610,7 @@ async function resolveEnrollmentItems(
                 .where(and(eq(prices.id, priceId), eq(prices.targetType, "course"), eq(prices.targetId, id)));
             if (!plan) throw new BadRequest(`Price plan not found for course ${id}`);
 
-            totalPrice += Number(plan.totalPriceEgp || 0);
+            totalPrice += planPrice(plan);
             itemsToEnroll.push({ courseId: id, priceId: plan.id, expiresAt: calcExpiresAt(plan.durationDays) });
         }
     }
@@ -621,7 +630,7 @@ async function resolveEnrollmentItems(
                 .where(and(eq(prices.id, priceId), eq(prices.targetType, "chapter"), eq(prices.targetId, id)));
             if (!plan) throw new BadRequest(`Price plan not found for chapter ${id}`);
 
-            totalPrice += Number(plan.totalPriceEgp || 0);
+            totalPrice += planPrice(plan);
             itemsToEnroll.push({ chapterId: id, priceId: plan.id, expiresAt: calcExpiresAt(plan.durationDays) });
         }
     }
@@ -641,7 +650,7 @@ async function resolveEnrollmentItems(
                 .where(and(eq(prices.id, priceId), eq(prices.targetType, "lesson"), eq(prices.targetId, id)));
             if (!plan) throw new BadRequest(`Price plan not found for lesson ${id}`);
 
-            totalPrice += Number(plan.totalPriceEgp || 0);
+            totalPrice += planPrice(plan);
             itemsToEnroll.push({ lessonId: id, priceId: plan.id, expiresAt: calcExpiresAt(plan.durationDays) });
         }
     }
@@ -715,11 +724,15 @@ export const enrollInCourse = async (req: Request, res: Response) => {
     if (paymentType === "automatic") {
         throw new BadRequest("For automatic (Paymob) payments, use POST /enroll/automatic");
     }
+    const region = studentRegion(req);
+    if (region.abroad && paymentType === "wallet") {
+        throw new BadRequest("Outside Egypt, please pay by bank transfer");
+    }
 
     await checkDuplicateEnrollment(studentId, coursesPayload, chaptersPayload, lessonsPayload);
 
     await db.transaction(async (tx) => {
-        let { itemsToEnroll, totalPrice } = await resolveEnrollmentItems(tx, coursesPayload, chaptersPayload, lessonsPayload);
+        let { itemsToEnroll, totalPrice } = await resolveEnrollmentItems(tx, coursesPayload, chaptersPayload, lessonsPayload, region.abroad);
 
         let appliedPromoCodeId: string | undefined;
         if (promoCode) {
@@ -730,8 +743,14 @@ export const enrollInCourse = async (req: Request, res: Response) => {
             });
             appliedPromoCodeId = promo.id;
             const discountVal = totalPrice * (promo.discountAmount / 100);
-            totalPrice = Math.round(Math.max(0, totalPrice - discountVal));
+            totalPrice = region.abroad
+                ? Math.round(Math.max(0, totalPrice - discountVal) * 100) / 100   // USD keeps its cents
+                : Math.round(Math.max(0, totalPrice - discountVal));
         }
+        // the amount recorded: EGP in Egypt; abroad the EGP equivalent, plus what the student saw in their currency
+        let money = region.abroad
+            ? await abroadAmounts(totalPrice, region)
+            : { currency: "EGP", currencyAmount: totalPrice, egpAmount: totalPrice };
 
         let paymentRecordId: string | null = null;
         let enrollmentStatus: "active" | "pending" = "pending";
@@ -773,6 +792,9 @@ export const enrollInCourse = async (req: Request, res: Response) => {
             if (!method || method.id === WALLET_METHOD_ID) throw new BadRequest("Invalid payment method");
             if (!method.isActive) throw new BadRequest("Payment method is not active");
             if (method.type !== "Manual") throw new BadRequest("Only manual payment methods are accepted here. Use /enroll/automatic for Paymob.");
+            if (region.abroad && !method.availableAbroad) throw new BadRequest("Outside Egypt, please pay by bank transfer");
+            // abroad: the amount to send is in the bank account's currency (when the method has one)
+            if (region.abroad && method.accountCurrency) money = await abroadAmounts(totalPrice, region, method.accountCurrency);
 
             if (!image) throw new BadRequest("Receipt image is required for manual payment");
             const savedImageUrl = await validateAndSaveLogo(req, image, "payments");
@@ -782,7 +804,9 @@ export const enrollInCourse = async (req: Request, res: Response) => {
                 id: paymentId,
                 studentId,
                 paymentMethodId,
-                amount: totalPrice,
+                amount: money.egpAmount,
+                currency: money.currency,
+                currencyAmount: String(money.currencyAmount),
                 status: "pending",
                 receiptImg: savedImageUrl,
                 source: "student",
@@ -830,6 +854,7 @@ export const initiateAutomaticEnrollment = async (req: Request, res: Response) =
     } = req.body;
 
     if (!paymentMethodId) throw new BadRequest("Payment method ID is required");
+    if (studentRegion(req).abroad) throw new BadRequest("Outside Egypt, please pay by bank transfer");
 
     // 1. Validate payment method is Paymob Automatic
     const [method] = await db.select({
@@ -986,6 +1011,8 @@ export const getMyPurchases = async (req: Request, res: Response) => {
             paymentDetails: {
                 id:      payment.id,
                 amount:  payment.amount,
+                currency: payment.currency,             // abroad: the student's currency
+                currencyAmount: payment.currencyAmount,
                 status:  payment.status,
                 method:  paymentMethod.name,
                 receipt: payment.receiptImg,
@@ -1034,6 +1061,8 @@ export const getMyPurchases = async (req: Request, res: Response) => {
             payment: {
                 id:      item.paymentDetails.id,
                 amount:  item.paymentDetails.amount,
+                currency: item.paymentDetails.currency,
+                currencyAmount: item.paymentDetails.currencyAmount,
                 status:  item.paymentDetails.status,
                 method:  item.paymentDetails.method,
                 receipt: item.paymentDetails.receipt,

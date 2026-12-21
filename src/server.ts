@@ -33,7 +33,7 @@ initSocket(io);
 app.use(cors({
   origin: "*",
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-  allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With", "Accept"],
+  allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With", "Accept", "X-Country", "X-Currency"],
   preflightContinue: false,
   optionsSuccessStatus: 204,
 }));

@@ -341,6 +341,8 @@ export const getPackageBuyRequests = async (req: Request, res: Response) => {
         .select({
             id: payment.id,
             amount: payment.amount,
+            currency: payment.currency,             // abroad: what the student transferred
+            currencyAmount: payment.currencyAmount,
             status: payment.status,
             createdAt: payment.createdAt,
             studentId: payment.studentId,
@@ -427,6 +429,8 @@ export const getContentBuyRequests = async (req: Request, res: Response) => {
         .select({
             id: payment.id,
             amount: payment.amount,
+            currency: payment.currency,             // abroad: what the student transferred
+            currencyAmount: payment.currencyAmount,
             status: payment.status,
             createdAt: payment.createdAt,
             studentId: payment.studentId,
