@@ -15,6 +15,8 @@ import { SuccessResponse } from "../../utils/response";
 import { BadRequest, ConflictError, NotFound, UnauthorizedError } from "../../Errors";
 import { getLessonIdsBySession, markStudentPresent } from "../../utils/sessionAttendance";
 import { alias } from "drizzle-orm/mysql-core";
+import { cairoNow } from "../../utils/cairoTime";
+import { sendStudentNotification } from "../../utils/studentNotification";
 
 const getTeacherId = (req: Request): string => {
     if (!req.user?.id) throw new UnauthorizedError("Not authenticated");
@@ -29,6 +31,9 @@ const getOwnSession = async (teacherId: string, sessionId: string) => {
             status: sessions.status,
             sessionRelationalType: sessions.sessionRelationalType,
             contentAccessDays: sessions.contentAccessDays,
+            sessionLink: sessions.session_link,
+            sessionDate: sessions.sessionDate,
+            timeTo: sessions.timeTo,
         })
         .from(sessions)
         .where(and(eq(sessions.id, sessionId), eq(sessions.teacherId, teacherId), teacherCanSeeSession()));
@@ -38,7 +43,27 @@ const getOwnSession = async (teacherId: string, sessionId: string) => {
 
 // ── Meeting link ─────────────────────────────────────────────────────────────
 
-/** PATCH /teacher/sessions/:id/meeting-link — set or clear the link students use to join. */
+/** Students assigned to a session, directly or through a group (minus those whose cancel was accepted). */
+const assignedStudentIds = async (sessionId: string) => {
+    const [directRows, groupRows] = await Promise.all([
+        db.select({ studentId: sessionUsers.studentId }).from(sessionUsers).where(eq(sessionUsers.sessionId, sessionId)),
+        db.select({ studentId: groupStudents.studentId })
+            .from(sessionGroups)
+            .innerJoin(groupStudents, eq(sessionGroups.groupId, groupStudents.groupId))
+            .where(and(eq(sessionGroups.sessionId, sessionId), notCancelledByStudent(groupStudents.studentId, sessionGroups.sessionId))),
+    ]);
+    return new Set([...directRows, ...groupRows].map(r => r.studentId));
+};
+
+/** Cairo date "YYYY-MM-DD" of a session_date value (MySQL may return a Date or an ISO string). */
+const cairoDay = (d: unknown) => d ? new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(d as any)) : "";
+
+/**
+ * PATCH /teacher/sessions/:id/meeting-link — set, replace or clear the link students use to join.
+ * It can be changed any time, also during the session (e.g. the Zoom meeting ended early at its time limit):
+ * students who already joined press "Rejoin" and get the new link. Replacing the link on the session day
+ * (before it ends) also sends every student of the session a notification.
+ */
 export const updateMeetingLink = async (req: Request, res: Response) => {
     const teacherId = getTeacherId(req);
     const session = await getOwnSession(teacherId, req.params.id);
@@ -47,9 +72,23 @@ export const updateMeetingLink = async (req: Request, res: Response) => {
     const link = (req.body.session_link as string) || null;
     await db.update(sessions).set({ session_link: link }).where(eq(sessions.id, session.id));
 
+    const { today, currentTime } = cairoNow();
+    const replacedToday = !!link && !!session.sessionLink && link !== session.sessionLink
+        && cairoDay(session.sessionDate) === today && String(session.timeTo) >= currentTime;
+    let notified = 0;
+    if (replacedToday) {
+        const ids = [...(await assignedStudentIds(session.id))];
+        await Promise.all(ids.map(id => sendStudentNotification(id,
+            `New meeting link for "${session.name}". Open Upcoming sessions and press Rejoin to continue the class.`)));
+        notified = ids.length;
+    }
+
     return SuccessResponse(res, {
-        message: link ? "Meeting link published to students" : "Meeting link removed",
+        message: !link ? "Meeting link removed"
+            : notified ? `New link published — ${notified} student${notified === 1 ? "" : "s"} notified`
+            : "Meeting link published to students",
         sessionLink: link,
+        notified,
     });
 };
 
@@ -68,14 +107,7 @@ export const saveAttendance = async (req: Request, res: Response) => {
     const entries: { studentId: string; status: "present" | "absent" }[] = req.body.attendance;
 
     // Only students assigned to this session (directly or through a group) can be marked.
-    const [directRows, groupRows] = await Promise.all([
-        db.select({ studentId: sessionUsers.studentId }).from(sessionUsers).where(eq(sessionUsers.sessionId, session.id)),
-        db.select({ studentId: groupStudents.studentId })
-            .from(sessionGroups)
-            .innerJoin(groupStudents, eq(sessionGroups.groupId, groupStudents.groupId))
-            .where(and(eq(sessionGroups.sessionId, session.id), notCancelledByStudent(groupStudents.studentId, sessionGroups.sessionId))),
-    ]);
-    const assigned = new Set([...directRows, ...groupRows].map(r => r.studentId));
+    const assigned = await assignedStudentIds(session.id);
     const unknown = entries.filter(e => !assigned.has(e.studentId));
     if (unknown.length > 0) throw new BadRequest("Some students are not assigned to this session");
 

@@ -11,7 +11,28 @@ import bcrypt from "bcrypt";
 import { randomUUID } from "crypto";
 import { Student } from "../../models/schema";
 
-import { samePhone } from "../../utils/phone";
+import { samePhone, isSamePhone } from "../../utils/phone";
+import { and, ne } from "drizzle-orm";
+
+/**
+ * The first student (of these) that already belongs to ANOTHER parent account, or undefined.
+ * A student's parent phone alone (typed on the student's profile) doesn't count: only a parent account
+ * with that number does. Same number in another format ("010…" / "+2010…") is the same parent.
+ */
+const takenByOtherParent = async (
+    students: { firstname: string | null; lastname: string | null; parentphone: string | null }[],
+    phoneNumber: string,
+    exceptParentId?: string,
+) => {
+    for (const s of students) {
+        if (!s.parentphone || !s.parentphone.trim() || isSamePhone(s.parentphone, phoneNumber)) continue;
+        const [other] = await db.select({ id: parents.id }).from(parents)
+            .where(exceptParentId ? and(samePhone(parents.phoneNumber, s.parentphone), ne(parents.id, exceptParentId)) : samePhone(parents.phoneNumber, s.parentphone))
+            .limit(1);
+        if (other) return s;
+    }
+    return undefined;
+};
 export const createParent = async (req: Request, res: Response) => {
     const { name, email, phoneNumber, password, status, studentIds } = req.body;
 
@@ -40,8 +61,8 @@ export const createParent = async (req: Request, res: Response) => {
         if(existingStudents.length !== uniqueStudentIds.length){
             throw new BadRequest("One or more students not found");
         }
-        // Same rule as edit: a student already linked to another parent isn't silently moved.
-        const taken = existingStudents.find((s) => s.parentphone && s.parentphone.trim() !== "" && s.parentphone !== phoneNumber);
+        // Same rule as edit: a student already linked to another parent account isn't silently moved.
+        const taken = await takenByOtherParent(existingStudents, phoneNumber);
         if (taken) {
             throw new BadRequest(`${`${taken.firstname || ""} ${taken.lastname || ""}`.trim() || "A student"} is already linked to another parent`);
         }
@@ -163,14 +184,9 @@ export const updateParent = async (req: Request, res: Response) => {
             }
 
             // ب. الـ Validation الصارم: التأكد أن الطالب ليس ملكاً لأحد آخر
-            for (const student of studentsInDb) {
-                if (
-                    student.parentphone && 
-                    student.parentphone.trim() !== "" && 
-                    student.parentphone !== currentParentPhone
-                ) {
-                    throw new BadRequest(`${`${student.firstname || ""} ${student.lastname || ""}`.trim() || "A student"} is already linked to another parent`);
-                }
+            const taken = await takenByOtherParent(studentsInDb, phoneNumber || currentParentPhone, id);
+            if (taken) {
+                throw new BadRequest(`${`${taken.firstname || ""} ${taken.lastname || ""}`.trim() || "A student"} is already linked to another parent`);
             }
         }
     }

@@ -17,6 +17,7 @@ import { generateSecureStreamUrl } from "../../drive/services/services";
 import { resolveSessionMaterials, emptySessionMaterials, SessionMaterialsResult } from "../../utils/sessionMaterials";
 import { processUpcomingSessionsDeductions } from "../../jobs/cronServices/sessionPackageCron";
 import { getLessonIdsBySession, markStudentPresent } from "../../utils/sessionAttendance";
+import { teacherFilesOf } from "../../utils/teacherFiles";
 
 // ── config ────────────────────────────────────────────────────────────────────
 
@@ -289,9 +290,12 @@ export const getUpcomingSessions = async (req: Request, res: Response) => {
                 DATE(${sessions.sessionDate}) > ${today}
                 OR (DATE(${sessions.sessionDate}) = ${today} AND ${sessions.timeTo} >= ${currentTime})
             )`,
+            // an attended session stays here while it runs today, so the student can rejoin
+            // (e.g. the Zoom meeting ended early and the teacher sent a new link)
             or(
                 sql`${sessionAttendance.status} IS NULL`,
-                sql`${sessionAttendance.status} != 'present'`
+                sql`${sessionAttendance.status} != 'present'`,
+                sql`DATE(${sessions.sessionDate}) = ${today}`
             ),
             enrolledSessionsFilter(studentId)
         ))
@@ -423,7 +427,8 @@ export const getSessionHistory = async (req: Request, res: Response) => {
             sql`(
                 DATE(${sessions.sessionDate}) < ${today}
                 OR (DATE(${sessions.sessionDate}) = ${today} AND ${sessions.timeTo} < ${currentTime})
-                OR ${sessionAttendance.status} = 'present'
+                OR (${sessionAttendance.status} = 'present'
+                    AND NOT (DATE(${sessions.sessionDate}) = ${today} AND ${sessions.timeTo} >= ${currentTime}))
             )`,
             enrolledSessionsFilter(studentId)
         ))
@@ -584,6 +589,11 @@ export const getSessionDetails = async (req: Request, res: Response) => {
     const effective = materialsMap.get(sessionId) || emptySessionMaterials();
     const studentPdf = studentPdfsMap.get(sessionId);
     const pdfData = resolvePdfs(session, isAttended, effective, studentPdf);
+    // every file the teacher shared (after attending, like the explanation PDF); a personal one comes first
+    const teacherFiles = isAttended ? [
+        ...(studentPdf?.teacher_explanation_pdf ? [{ id: "personal", name: "Your personal explanation", url: studentPdf.teacher_explanation_pdf }] : []),
+        ...(await teacherFilesOf(sessionId)).map((f) => ({ id: f.id, name: f.name, url: f.url })),
+    ] : [];
 
     // Lessons
     const sessionLessonRows = await db
@@ -639,6 +649,7 @@ export const getSessionDetails = async (req: Request, res: Response) => {
             recordingLink: isAttended ? session.recordingLink || null : null,
             sessionRelationalType: session.sessionRelationalType,
             ...pdfData,
+            teacher_files: teacherFiles,
             teacher: teacher ?? null,
             attendance: attendance
                 ? { status: attendance.status, attendedAt: attendance.attendedAt }

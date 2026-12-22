@@ -46,3 +46,10 @@ export const samePhone = (column: AnyMySqlColumn, phone: string): SQL => {
     if (!forms.length) return eq(column, phone);
     return sql`REGEXP_REPLACE(${column}, '[^0-9+]', '') IN (${sql.join(forms.map(f => sql`${f}`), sql`, `)})`;
 };
+
+/** True when two saved phones are the same number in any format ("01012345678" and "+201012345678"). */
+export const isSamePhone = (a: string | null | undefined, b: string | null | undefined): boolean => {
+    const fa = phoneForms(a), fb = new Set(phoneForms(b));
+    if (!fa.length || !fb.size) return String(a ?? "").trim() === String(b ?? "").trim();
+    return fa.some(f => fb.has(f));
+};

@@ -6,6 +6,7 @@ import { BadRequest } from "../../Errors/BadRequest";
 import { NotFound } from "../../Errors/NotFound";
 import { cairoNow } from "../../utils/cairoTime";
 import { assistantScope, riskEntries, PRIORITY_RANK, type Priority } from "../../utils/assistants";
+import { teacherFilesFor } from "../../utils/teacherFiles";
 
 /*
  * Admin → Reports pages (MathPortal design): Students, Courses, Teachers, Rates, Payments, Extra H.W.
@@ -296,11 +297,13 @@ async function sessionLines(where: SQL, money: Map<string, StudentMoney>, charge
         SELECT s.id, s.name, DATE_FORMAT(${SESSION_DAY}, '%Y-%m-%d') AS day,
                TIME_FORMAT(s.time_from, '%H:%i') AS timeFrom, TIME_FORMAT(s.time_to, '%H:%i') AS timeTo,
                s.session_relational_type AS type, s.status, s.cancel_reason AS cancelReason,
-               s.teacher_id AS teacherId, t.name AS teacherName
+               s.teacher_id AS teacherId, t.name AS teacherName, s.recording_link AS recordingLink
         FROM sessions s LEFT JOIN teachers t ON t.id = s.teacher_id
         WHERE ${where}
         ORDER BY ${SESSION_DAY} DESC, s.time_from DESC`);
     if (!list.length) return [];
+    // what the teacher uploaded for each session (their PDFs / PowerPoints, file 1 first)
+    const F = await teacherFilesFor(list.map((x) => x.id));
     const booked = await rows(sql`
         SELECT x.sessionId, COUNT(DISTINCT x.studentId) AS n FROM (
             SELECT su.session_id AS sessionId, su.student_id AS studentId FROM session_users su
@@ -339,6 +342,8 @@ async function sessionLines(where: SQL, money: Map<string, StudentMoney>, charge
             revenue: Math.round(m?.revenue || 0),
             avgRating: round1(R.get(x.id)?.avgRating),
             ratings: num(R.get(x.id)?.ratings),
+            teacherFiles: (F.get(x.id) || []).map((f) => ({ id: f.id, name: f.name, url: f.url })),
+            recordingLink: x.recordingLink || null,
         };
     });
 }

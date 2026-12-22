@@ -161,7 +161,7 @@ export const rechargeWalletRequest = async (req: Request, res: Response) => {
         studentId,
         parentId,
         receiptImg: savedReceiptImg,
-        source: 'student',
+        source: (req as any).parent ? 'parent' : 'student', // sent from the parent portal
         purpose: 'wallet_recharge',
     });
     

@@ -226,7 +226,7 @@ export const requestPackageBuy = async (req: Request, res: Response) => {
         currency: recorded.currency,
         currencyAmount: String(recorded.currencyAmount),
         receiptImg: savedReceiptImg,
-        source: "student",
+        source: (req as any).parent ? "parent" : "student", // sent from the parent portal
         packageId: packageId,
         promoCodeId: appliedPromoCodeId,
         includedAnswers: answersIncluded,

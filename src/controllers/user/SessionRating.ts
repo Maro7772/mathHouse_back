@@ -79,6 +79,20 @@ async function verifyStudentSessionAccess(sessionId: string, studentId: string) 
     return session;
 }
 
+/**
+ * A session can be rated only once its time is over — not while it runs, even if the student already
+ * joined (the teacher may still send a new meeting link and the class goes on). Session time is Cairo.
+ */
+function assertSessionEnded(session: { sessionDate: unknown; timeTo: string | null }) {
+    if (!session.sessionDate || !session.timeTo) return; // a repeating session without a single day: no check
+    const day = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo", year: "numeric", month: "2-digit", day: "2-digit" })
+        .format(new Date(session.sessionDate as any));
+    const end = `${day} ${String(session.timeTo).slice(0, 8)}`;
+    if (end > cairoNow().stamp) {
+        throw new BadRequest(`You can rate this session after it ends (${String(session.timeTo).slice(0, 5)})`);
+    }
+}
+
 // ── GET RATING FORM DATA FOR STUDENT'S SESSION ────────────────────
 export const getSessionRatingForm = async (req: Request, res: Response) => {
     const studentId = getStudentId(req);
@@ -158,6 +172,7 @@ export const submitSessionRatings = async (req: Request, res: Response) => {
     }
 
     const session = await verifyStudentSessionAccess(sessionId, studentId);
+    assertSessionEnded(session);
 
     const { ratings } = req.body;
     // A comment is required with every rating (it is what the teacher and admin read)

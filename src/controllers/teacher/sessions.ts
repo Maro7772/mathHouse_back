@@ -5,6 +5,7 @@ import { teacherCanSeeSession, notCancelledByStudent } from "../../utils/session
 import { randomUUID } from "crypto";
 import { db } from "../../models/connection";
 import { sessions, sessionLessons, sessionUsers, sessionGroups, sessionAttendance, sessionStudentPdfs } from "../../models/schema/admin/Session";
+import { teacherFilesFor, teacherFilesOf, addTeacherFileRow, removeTeacherFileRow } from "../../utils/teacherFiles";
 import { lessons, lessonIdeas, chapters, courses, category, teachers, sessionRatingQuestions, sessionStudentRatings, sessionStudentQuestionRatings } from "../../models/schema";
 import { groups, groupStudents } from "../../models/schema/admin/Groups";
 import { Student } from "../../models/schema/admin/Student";
@@ -337,6 +338,10 @@ export const getAllTeacherSessions = async (req: Request, res: Response) => {
         };
     });
 
+    // the teacher's files (file 1 + the others) for each session
+    const filesBySession = await teacherFilesFor(result.map((r) => r.id));
+    for (const r of result as any[]) r.teacher_files = filesBySession.get(r.id) || [];
+
     return SuccessResponse(res, {
         message: "Sessions fetched successfully",
         count: result.length,
@@ -413,6 +418,10 @@ export const getUpcomingTeacherSessions = async (req: Request, res: Response) =>
         };
     });
 
+    // the teacher's files (file 1 + the others) for each session
+    const filesBySession = await teacherFilesFor(result.map((r) => r.id));
+    for (const r of result as any[]) r.teacher_files = filesBySession.get(r.id) || [];
+
     return SuccessResponse(res, {
         message: "Upcoming sessions fetched successfully",
         count: result.length,
@@ -488,6 +497,10 @@ export const getPastTeacherSessions = async (req: Request, res: Response) => {
             ratings,
         };
     });
+
+    // the teacher's files (file 1 + the others) for each session
+    const filesBySession = await teacherFilesFor(result.map((r) => r.id));
+    for (const r of result as any[]) r.teacher_files = filesBySession.get(r.id) || [];
 
     return SuccessResponse(res, {
         message: "Past sessions fetched successfully",
@@ -584,11 +597,13 @@ export const getTeacherSessionById = async (req: Request, res: Response) => {
 
     const materialsMap = await resolveSessionMaterials([id]);
     const mat = materialsMap.get(id) || emptySessionMaterials();
+    const teacherFiles = await teacherFilesOf(id);
 
     return SuccessResponse(res, {
         message: "Session fetched successfully",
         session: {
             ...session,
+            teacher_files: teacherFiles,
             session_pdf: mat.session_pdf,
             session_answers_pdf: mat.session_answers_pdf,
             materials: mat.materials,
@@ -1006,4 +1021,52 @@ export const saveRecordingLink = async (req: Request, res: Response) => {
         }
     }
     return SuccessResponse(res, { message: link ? "Recording link saved" : "Recording link removed", recordingLink: link || null, studentsNotified: notified });
+};
+
+// ── The teacher's files (several per session) ────────────────────────────────
+
+/** Only files uploaded here are removed from disk — never a Drive file or a link that other pages may use. */
+const removeUploadedFile = async (url: string | null | undefined) => {
+    if (url && url.includes("/uploads/session-pdfs/")) await deleteImage(url).catch(() => {});
+};
+
+const ownSessionForFiles = async (teacherId: string, sessionId: string) => {
+    const [session] = await db.select({ id: sessions.id, main: sessions.teacher_explanation_pdf, status: sessions.status })
+        .from(sessions)
+        .where(and(eq(sessions.id, sessionId), eq(sessions.teacherId, teacherId), teacherCanSeeSession()));
+    if (!session) throw new NotFound("Session not found or not assigned to you");
+    return session;
+};
+
+/** GET /api/teacher/sessions/:id/files — the teacher's files for the session (file 1 first) */
+export const listTeacherFiles = async (req: Request, res: Response) => {
+    const teacherId = getTeacherId(req);
+    await ownSessionForFiles(teacherId, req.params.id);
+    return SuccessResponse(res, { files: await teacherFilesOf(req.params.id) });
+};
+
+/** POST /api/teacher/sessions/:id/files — { file: data URL of a PDF / PPTX, name } — adds one more file */
+export const addTeacherFile = async (req: Request, res: Response) => {
+    const teacherId = getTeacherId(req);
+    const session = await ownSessionForFiles(teacherId, req.params.id);
+    if (session.status === "cancelled") throw new BadRequest("This session is cancelled");
+    const file = typeof req.body?.file === "string" ? req.body.file : "";
+    if (!file) throw new BadRequest("Choose a PDF or PowerPoint file to upload");
+    const name = String(req.body?.name || "").trim().slice(0, 250) || null;
+    const url = file.startsWith("http") ? file : await validateAndSavePdf(req, file, "session-pdfs");
+    if (!url) throw new BadRequest("The file could not be saved");
+    await addTeacherFileRow(session.id, teacherId, url, name);
+    return SuccessResponse(res, { message: "File uploaded", files: await teacherFilesOf(session.id) }, 200);
+};
+
+/** DELETE /api/teacher/sessions/:id/files/:fileId — removes one file (the next one becomes file 1 if needed) */
+export const removeTeacherFile = async (req: Request, res: Response) => {
+    const teacherId = getTeacherId(req);
+    const session = await ownSessionForFiles(teacherId, req.params.id);
+    const files = await teacherFilesOf(session.id);
+    if (!files.some((f) => f.id === req.params.fileId)) throw new NotFound("File not found");
+    const removedUrl = await removeTeacherFileRow(session.id, req.params.fileId);
+    // the same link may still be listed (it was uploaded twice): only then keep it on disk
+    if (removedUrl && !(await teacherFilesOf(session.id)).some((f) => f.url === removedUrl)) await removeUploadedFile(removedUrl);
+    return SuccessResponse(res, { message: "File removed", files: await teacherFilesOf(session.id) });
 };

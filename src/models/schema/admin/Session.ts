@@ -158,3 +158,21 @@ export const sessionPackageDeductions = mysqlTable("session_package_deductions",
     index("session_deduction_session_idx").on(table.sessionId),
     index("session_deduction_student_idx").on(table.studentId),
 ]);
+
+/**
+ * session_teacher_files — every file the teacher uploads for a session (name + order).
+ * sessions.teacher_explanation_pdf keeps file 1's link, which the older pages show.
+ * A teacher can upload several PDFs / PowerPoints after class; students who attended see all of them,
+ * and the admin sees them beside the session in the teacher report.
+ */
+export const sessionTeacherFiles = mysqlTable("session_teacher_files", {
+    id:        char("id",         { length: 36 }).primaryKey(),
+    sessionId: char("session_id", { length: 36 }).notNull().references(() => sessions.id, { onDelete: "cascade" }),
+    teacherId: char("teacher_id", { length: 255 }),
+    url:       varchar("url",  { length: 500 }).notNull(),
+    name:      varchar("name", { length: 255 }),
+    position:  int("position").notNull().default(0),
+    createdAt: timestamp("created_at").defaultNow(),
+}, (t) => [
+    index("session_teacher_files_session_idx").on(t.sessionId),
+]);

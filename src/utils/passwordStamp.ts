@@ -11,6 +11,7 @@ import { db } from "../models/connection";
 import { admins } from "../models/schema/admin/admin";
 import { teachers } from "../models/schema/admin/teacher";
 import { Student } from "../models/schema/admin/Student";
+import { parents } from "../models/schema/admin/parent";
 import { UnauthorizedError } from "../Errors";
 import type { Role } from "../types/custom";
 
@@ -34,6 +35,9 @@ async function stampNow(role: Role, id: string): Promise<string | null> {
         [{ hash } = { hash: undefined }] = await db.select({ hash: teachers.password }).from(teachers).where(eq(teachers.id, id)).limit(1);
     } else if (role === "student") {
         [{ hash } = { hash: undefined }] = await db.select({ hash: Student.password }).from(Student).where(eq(Student.id, id)).limit(1);
+    } else if (role === "parent") {
+        const [p] = await db.select({ hash: parents.password, status: parents.status }).from(parents).where(eq(parents.id, id)).limit(1);
+        hash = p && p.status !== "inactive" ? p.hash : undefined; // a deactivated parent is logged out too
     } else {
         return null; // no password kept here for this kind of account: nothing to compare
     }

@@ -6,7 +6,8 @@ import {
     getTeacherSessionById,
     getSessionStudents,
     uploadTeacherExplanationPdf,
-    deleteTeacherExplanationPdf, saveRecordingLink } from "../../controllers/teacher/sessions";
+    deleteTeacherExplanationPdf, saveRecordingLink,
+    listTeacherFiles, addTeacherFile, removeTeacherFile } from "../../controllers/teacher/sessions";
 import {
     getSessionRatings,
     getStudentSessionRatings,
@@ -48,6 +49,11 @@ router.post("/:id/explanation-pdf", catchAsync(uploadTeacherExplanationPdf));
 
 // DELETE /api/teacher/sessions/:id/explanation-pdf     — delete teacher explanation PDF
 router.delete("/:id/explanation-pdf", catchAsync(deleteTeacherExplanationPdf));
+
+// the teacher's files: several PDFs / PowerPoints per session (file 1 = the explanation PDF above)
+router.get("/:id/files", catchAsync(listTeacherFiles));
+router.post("/:id/files", catchAsync(addTeacherFile));
+router.delete("/:id/files/:fileId", catchAsync(removeTeacherFile));
 // after class: the Google Drive link of the recording
 router.put("/:id/recording", catchAsync(saveRecordingLink));
 
