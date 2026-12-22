@@ -45,6 +45,7 @@ async function ratingsLiveSince(): Promise<string | null> {
     return liveSince;
 }
 
+const sessionStart = sql`CONCAT(DATE_FORMAT(COALESCE(${sessions.sessionDate}, ${sessions.startDate}), '%Y-%m-%d'), ' ', TIME_FORMAT(${sessions.timeFrom}, '%H:%i:%s'))`;
 const sessionEnd = sql`CONCAT(DATE_FORMAT(COALESCE(${sessions.sessionDate}, ${sessions.startDate}), '%Y-%m-%d'), ' ', TIME_FORMAT(${sessions.timeTo}, '%H:%i:%s'))`;
 
 /** The teacher's sessions that are over and (maybe) still need ratings: oldest first. */
@@ -61,7 +62,8 @@ async function endedSessions(teacherId: string, sessionId?: string) {
         eq(sessions.teacherId, teacherId),
         sql`${sessions.status} <> 'cancelled'`,
         teacherCanSeeSession(),
-        sql`${sessionEnd} <= ${stamp}`,
+        // the required window: sessions that are over; one session (the attendance window): once the class has started
+        sessionId ? sql`${sessionStart} <= ${stamp}` : sql`${sessionEnd} <= ${stamp}`,
         ...(sessionId ? [eq(sessions.id, sessionId)] : [
             sql`COALESCE(${sessions.sessionDate}, ${sessions.startDate}) >= DATE_SUB(${stamp.slice(0, 10)}, INTERVAL ${REQUIRED_DAYS} DAY)`,
             ...(since ? [sql`${sessionEnd} >= ${since}`] : []),
@@ -102,7 +104,7 @@ export const getPendingStudentRatings = async (req: Request, res: Response) => {
 export const getSessionStudentRatings = async (req: Request, res: Response) => {
     const teacherId = teacherOf(req);
     const [s] = await withStudents(await endedSessions(teacherId, String(req.params.id)));
-    if (!s) throw new NotFound("Session not found, not yours, or not over yet");
+    if (!s) throw new NotFound("Session not found, not yours, or not started yet");
     return SuccessResponse(res, { session: s, minComment: MIN_COMMENT });
 };
 
@@ -112,7 +114,7 @@ export const saveSessionStudentRatings = async (req: Request, res: Response) => 
     const teacherId = teacherOf(req);
     const sessionId = String(req.params.id);
     const [s] = await withStudents(await endedSessions(teacherId, sessionId));
-    if (!s) throw new NotFound("Session not found, not yours, or not over yet");
+    if (!s) throw new NotFound("Session not found, not yours, or not started yet");
     const items: any[] = Array.isArray(req.body?.ratings) ? req.body.ratings : [];
     const inSession = new Map(s.students.map((x) => [x.id, x]));
     const clean = items.map((it) => {
