@@ -1,6 +1,6 @@
-// Teacher → rates every student who ATTENDED a session (pressed Join, or the admin marked present): 1–5 stars (required)
-// and a comment (required, at least MIN_COMMENT characters), and marks each of them present or absent (required). A student who never joined is not
-// rated, commented on or marked by the teacher — they are listed apart as "didn't join". On the teacher dashboard a window opens over every page after a session ends
+// Teacher → after every session marks each student present or absent (required), and rates every student marked
+// PRESENT: 1–5 stars and a comment of at least MIN_COMMENT characters (both required). A student marked absent gets
+// no stars and no comment (a rating given before is removed when they're marked absent). On the teacher dashboard a window opens over every page after a session ends
 // and stays until every student of that session has attendance marked and a rating. Sessions waiting: the teacher's own, not cancelled, over
 // (date + end time passed, Cairo time), in the last 14 days, with students in them — and only sessions that ended
 // after ratings went live (when the teacher_student_ratings table was created), so nobody is asked for old ones.
@@ -69,6 +69,8 @@ async function endedSessions(teacherId: string, sessionId?: string) {
     )).orderBy(sql`COALESCE(${sessions.sessionDate}, ${sessions.startDate})`, sessions.timeFrom);
 }
 
+const todo = (x: { attendance: string; rating: unknown }) => x.attendance === "not_marked" || (x.attendance === "present" && !x.rating);
+
 /** Sessions with their students and the ratings already given. */
 async function withStudents(list: Awaited<ReturnType<typeof endedSessions>>) {
     if (!list.length) return [];
@@ -80,15 +82,12 @@ async function withStudents(list: Awaited<ReturnType<typeof endedSessions>>) {
     ]);
     const rated = new Map(ratings.map((r) => [`${r.sessionId}:${r.studentId}`, { stars: r.stars, comment: r.comment }]));
     return list.map((s) => {
-        const all = studentsBy.get(s.id) || [];
-        const students = all.filter((st) => st.joined).map((st) => ({
-            id: st.id, name: st.name, avatar: st.avatar, attendance: st.attendance, joined: true,
+        const students = (studentsBy.get(s.id) || []).map((st) => ({
+            id: st.id, name: st.name, avatar: st.avatar, attendance: st.attendance,
             rating: rated.get(`${s.id}:${st.id}`) ?? null,
         })).sort((a, b) => (a.attendance === "present" ? 0 : 1) - (b.attendance === "present" ? 0 : 1) || a.name.localeCompare(b.name));
-        const notJoined = all.filter((st) => !st.joined).map((st) => ({ id: st.id, name: st.name, avatar: st.avatar }))
-            .sort((a, b) => a.name.localeCompare(b.name));
-        // a student still to do (only those who joined): no rating yet, or attendance not marked
-        return { ...s, students, notJoined, missing: students.filter((x) => !x.rating || x.attendance === "not_marked").length };
+        // a student still to do: attendance not marked, or marked present without a rating (absent = nothing to rate)
+        return { ...s, students, missing: students.filter(todo).length };
     });
 }
 
@@ -107,21 +106,21 @@ export const getSessionStudentRatings = async (req: Request, res: Response) => {
     return SuccessResponse(res, { session: s, minComment: MIN_COMMENT });
 };
 
-/** PUT /api/teacher/sessions/:id/student-ratings { ratings: [{ studentId, stars 1–5, comment }] } — save (or change) ratings */
+/** PUT /api/teacher/sessions/:id/student-ratings { ratings: [{ studentId, stars 1–5, comment }] } — save (or change) the
+ *  ratings of the students marked present (the page saves attendance first). Empty when everyone was absent. */
 export const saveSessionStudentRatings = async (req: Request, res: Response) => {
     const teacherId = teacherOf(req);
     const sessionId = String(req.params.id);
     const [s] = await withStudents(await endedSessions(teacherId, sessionId));
     if (!s) throw new NotFound("Session not found, not yours, or not over yet");
     const items: any[] = Array.isArray(req.body?.ratings) ? req.body.ratings : [];
-    if (!items.length) throw new BadRequest("Rate at least one student");
-    const inSession = new Map(s.students.map((x) => [x.id, x.name]));
-    const absentees = new Map(s.notJoined.map((x) => [x.id, x.name]));
+    const inSession = new Map(s.students.map((x) => [x.id, x]));
     const clean = items.map((it) => {
         const studentId = String(it?.studentId ?? "");
-        const name = inSession.get(studentId);
-        if (!name && absentees.has(studentId)) throw new BadRequest(`${absentees.get(studentId)} didn't join this session — only students who joined are rated`);
-        if (!name) throw new BadRequest("A student isn't in this session");
+        const st = inSession.get(studentId);
+        if (!st) throw new BadRequest("A student isn't in this session");
+        const name = st.name;
+        if (st.attendance === "absent") throw new BadRequest(`${name} is marked absent — absent students aren't rated`);
         const stars = Number(it?.stars);
         if (!Number.isInteger(stars) || stars < 1 || stars > 5) throw new BadRequest(`Give ${name} 1 to 5 stars`);
         const comment = typeof it?.comment === "string" ? it.comment.trim() : "";
@@ -134,7 +133,7 @@ export const saveSessionStudentRatings = async (req: Request, res: Response) => 
     const unmarked = s.students.filter((x) => x.attendance === "not_marked" && clean.some((c) => c.studentId === x.id));
     if (unmarked.length) throw new BadRequest(`Mark ${unmarked.map((x) => x.name).join(", ")} present or absent first`);
 
-    await db.transaction(async (tx) => {
+    if (clean.length) await db.transaction(async (tx) => {
         const existing = await tx.select({ id: teacherStudentRatings.id, studentId: teacherStudentRatings.studentId })
             .from(teacherStudentRatings).where(and(eq(teacherStudentRatings.sessionId, sessionId), inArray(teacherStudentRatings.studentId, clean.map((c) => c.studentId))));
         const idOf = new Map(existing.map((e) => [e.studentId, e.id]));
@@ -144,7 +143,7 @@ export const saveSessionStudentRatings = async (req: Request, res: Response) => 
             else await tx.insert(teacherStudentRatings).values({ id: randomUUID(), sessionId, studentId: c.studentId, teacherId, stars: c.stars, comment: c.comment });
         }
     });
-    const left = s.students.filter((x) => (!x.rating && !clean.some((c) => c.studentId === x.id)) || x.attendance === "not_marked").length;
+    const left = s.students.filter((x) => todo(x) && !clean.some((c) => c.studentId === x.id)).length;
     return SuccessResponse(res, {
         message: left ? `Saved — ${left} student${left === 1 ? "" : "s"} still to rate in this session` : "Ratings saved",
         missing: left,
