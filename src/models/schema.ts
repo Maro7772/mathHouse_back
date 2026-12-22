@@ -3,6 +3,7 @@ export * from "./schema/admin/admin";
 export * from "./schema/admin/roles";
 export * from "./schema/admin/Student";
 export * from "./schema/admin/StudentRisk";
+export * from "./schema/admin/AdminNotification";
 export * from "./schema/admin/TeacherStudentRating";
 export * from "./schema/admin/parent";
 export * from "./schema/admin/teacher";

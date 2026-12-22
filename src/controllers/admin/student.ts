@@ -14,6 +14,7 @@ import { handleImageUpdate, validateAndSaveLogo, deleteImage } from "../../utils
 
 import { samePhone } from "../../utils/phone";
 import { assistantScope, isAssistant } from "../../utils/assistants";
+import { notifyStudentsAssigned } from "./myNotifications";
 const JWT_SECRET = process.env.JWT_SECRET as string;
 
 /** The assistant a student is given: an active assistant's id, or null for none. An assistant can't move a
@@ -107,6 +108,9 @@ export const createStudent = async (req: Request, res: Response) => {
             balance: 0
         });
     });
+
+    // the assistant sees "a new student was added to you" (bell + toast) next time they open the admin site
+    await notifyStudentsAssigned(assistant, [id], (req as any).user?.id);
 
     SuccessResponse(res, { message: "create student success", data: { id } });
 };
@@ -497,6 +501,11 @@ export const updateStudent = async (req: Request, res: Response) => {
         .update(Student)
         .set(updateData)
         .where(eq(Student.id, id));
+
+    // given to a different assistant → tell that assistant
+    if (updateData.assistantId && updateData.assistantId !== existingStudent[0].assistantId) {
+        await notifyStudentsAssigned(updateData.assistantId, [id], (req as any).user?.id);
+    }
 
     SuccessResponse(res, { message: "update student success", data: updateData });
 };

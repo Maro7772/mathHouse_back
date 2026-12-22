@@ -4,6 +4,7 @@ import { Router } from "express";
 import rolesRouter from "./roles"
 import studentRouter from "./student"
 import { assistantsRouter, myStudentsRouter } from "./assistants"
+import myNotificationsRouter from "./myNotifications"
 import parentRouter from "./parent"
 import categoryRouter from "./category"
 import teacherRouter from "./teacher"
@@ -67,6 +68,7 @@ router.use("/package", packageRouter)
 router.use("/student", studentRouter)
 router.use("/assistants", assistantsRouter)
 router.use("/my-students", myStudentsRouter)
+router.use("/my-notifications", myNotificationsRouter)
 router.use("/parent", parentRouter)
 router.use("/admin", adminRouter)
 router.use("/notification", notificationRouter)
