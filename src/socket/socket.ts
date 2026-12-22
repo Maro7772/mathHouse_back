@@ -3,8 +3,10 @@ import { QueueEvents } from "bullmq";
 import { verifyToken } from "../utils/auth";
 import { checkPasswordStamp } from "../utils/passwordStamp";
 import { TokenPayload } from "../types/custom";
+import { setLiveServer } from "./live";
 
 export const initSocket = (io: Server) => {
+    setLiveServer(io); // live updates: socket/live.ts
     // Middleware for Authentication
     io.use((socket, next) => {
         try {
@@ -16,8 +18,8 @@ export const initSocket = (io: Server) => {
 
             const decoded = verifyToken(token);
 
-            // Allow Admin, Teacher, Student
-            if (!["admin", "teacher", "student"].includes(decoded.role)) {
+            // every signed-in site: admin (and super admin), teacher, student, parent
+            if (!["admin", "superadmin", "teacher", "student", "parent"].includes(decoded.role)) {
                 return next(new Error("Authentication error: Unauthorized role"));
             }
 
@@ -32,7 +34,10 @@ export const initSocket = (io: Server) => {
 
     io.on("connection", (socket) => {
         const user = socket.data.user as TokenPayload;
-        console.log(`[Socket] User connected: ${socket.id} (${user.role}: ${user.name})`);
+        // rooms for live updates (socket/live.ts): one per kind of account, and one per account
+        const kind = user.role === "superadmin" ? "admins" : `${user.role}s`;
+        socket.join(kind);
+        if (user.id) socket.join(`user:${user.id}`);
 
         // Client can join a "room" to listen for their specific job
         socket.on("join-job-room", (jobId) => {
@@ -40,9 +45,7 @@ export const initSocket = (io: Server) => {
             console.log(`[Socket] ${user.name} joined room job-${jobId}`);
         });
 
-        socket.on("disconnect", () => {
-            console.log(`[Socket] User disconnected: ${socket.id}`);
-        });
+        socket.on("disconnect", () => { /* rooms are left automatically */ });
     });
 
     // --- Queue Events Listener ---

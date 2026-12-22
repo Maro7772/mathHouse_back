@@ -11,6 +11,7 @@ import rateLimit from "express-rate-limit";
 import http from "http";
 import { Server } from "socket.io";
 import { initSocket } from "./socket/socket";
+import { liveChanges } from "./socket/live";
 import { sanitizeRequest } from "./middlewares/sanitize";
 
 import { startCurrencyCron, startSessionPackageCron } from "./jobs/cronJobs";
@@ -77,6 +78,8 @@ app.get("/", (req, res) => {
   res.sendFile(path.join(process.cwd(), "public", "index.html"));
 });
 
+// after every successful change, tell the open sites to reload what they show (socket/live.ts)
+app.use("/api", liveChanges);
 app.use("/api", ApiRoute);
 
 app.use((req, res, next) => {
