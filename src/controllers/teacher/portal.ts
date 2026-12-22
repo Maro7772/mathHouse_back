@@ -9,8 +9,9 @@ import { db } from "../../models/connection";
 import {
     sessions, sessionUsers, sessionGroups, sessionAttendance,
     groupStudents, teachers, teacherRequests, teacherAvailability,
-    notifications, notificationTeachers,
+    notifications, notificationTeachers, Student,
 } from "../../models/schema";
+import { studentJoined } from "./sessions";
 import { SuccessResponse } from "../../utils/response";
 import { BadRequest, ConflictError, NotFound, UnauthorizedError } from "../../Errors";
 import { getLessonIdsBySession, markStudentPresent } from "../../utils/sessionAttendance";
@@ -110,6 +111,20 @@ export const saveAttendance = async (req: Request, res: Response) => {
     const assigned = await assignedStudentIds(session.id);
     const unknown = entries.filter(e => !assigned.has(e.studentId));
     if (unknown.length > 0) throw new BadRequest("Some students are not assigned to this session");
+
+    // Only a student who attended (pressed Join, or the admin marked present) can be marked: one who never joined
+    // gets neither present nor absent from the teacher.
+    const rows = await db
+        .select({ studentId: sessionAttendance.studentId, status: sessionAttendance.status, joinCount: sessionAttendance.joinCount, joinedAt: sessionAttendance.joinedAt })
+        .from(sessionAttendance)
+        .where(and(eq(sessionAttendance.sessionId, session.id), inArray(sessionAttendance.studentId, entries.map(e => e.studentId))));
+    const joined = new Set(rows.filter(r => studentJoined(r)).map(r => r.studentId));
+    const notJoined = entries.filter(e => !joined.has(e.studentId));
+    if (notJoined.length > 0) {
+        const names = await db.select({ firstname: Student.firstname, lastname: Student.lastname }).from(Student).where(inArray(Student.id, notJoined.map(e => e.studentId)));
+        const who = names.map(n => `${n.firstname} ${n.lastname}`.trim()).join(", ") || "This student";
+        throw new BadRequest(`${who} didn't join this session — attendance is marked only for students who joined`);
+    }
 
     const lessonIds = (await getLessonIdsBySession([session.id])).get(session.id) || [];
     const results: { studentId: string; status: string; balanceDeducted?: boolean; chargeStatus?: string }[] = [];

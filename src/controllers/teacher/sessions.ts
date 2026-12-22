@@ -216,11 +216,18 @@ async function fetchSessionRatings(sessionIds: string[]) {
     return ratingsBySession;
 }
 
+type LiteStudent = { id: string; name: string; avatar: string | null; attendance: string; joined: boolean; chargeStatus: string | null; liveBalance: number };
+
+/** Did the student attend? They pressed Join (join_count / joined_at), or the admin marked them present.
+ *  A student who never joined gets no present/absent from the teacher and no rating. */
+export const studentJoined = (a?: { status?: string | null; joinCount?: number | null; joinedAt?: string | null } | null) =>
+    !!a && (Number(a.joinCount ?? 0) > 0 || !!a.joinedAt || a.status === "present");
+
 /**
  * Lightweight student list (direct + via groups) with attendance status, grouped by sessionId.
  */
 export async function fetchSessionStudentsLite(sessionIds: string[]) {
-    const bySession = new Map<string, { id: string; name: string; avatar: string | null; attendance: string; chargeStatus: string | null; liveBalance: number }[]>();
+    const bySession = new Map<string, LiteStudent[]>();
     if (sessionIds.length === 0) return bySession;
 
     const [directRows, groupRows, attendanceRows] = await Promise.all([
@@ -231,7 +238,7 @@ export async function fetchSessionStudentsLite(sessionIds: string[]) {
             .from(sessionGroups)
             .innerJoin(groupStudents, eq(sessionGroups.groupId, groupStudents.groupId))
             .where(and(inArray(sessionGroups.sessionId, sessionIds), notCancelledByStudent(groupStudents.studentId, sessionGroups.sessionId))),
-        db.select({ sessionId: sessionAttendance.sessionId, studentId: sessionAttendance.studentId, status: sessionAttendance.status })
+        db.select({ sessionId: sessionAttendance.sessionId, studentId: sessionAttendance.studentId, status: sessionAttendance.status, joinCount: sessionAttendance.joinCount, joinedAt: sessionAttendance.joinedAt })
             .from(sessionAttendance)
             .where(inArray(sessionAttendance.sessionId, sessionIds)),
     ]);
@@ -250,11 +257,12 @@ export async function fetchSessionStudentsLite(sessionIds: string[]) {
         .where(inArray(Student.id, allStudentIds));
     const studentMap = new Map(studentRows.map(st => [st.id, st]));
     const attendanceMap = new Map(attendanceRows.map(a => [`${a.sessionId}:${a.studentId}`, a.status]));
+    const joinedSet = new Set(attendanceRows.filter(a => studentJoined(a)).map(a => `${a.sessionId}:${a.studentId}`));
     // "paid" | "free" | "unpaid" (present at 0 balance) | null (not charged yet)
     const chargeMap = await getChargeStatuses(sessionIds);
 
     idsBySession.forEach((ids, sessionId) => {
-        const list: { id: string; name: string; avatar: string | null; attendance: string; chargeStatus: string | null; liveBalance: number }[] = [];
+        const list: LiteStudent[] = [];
         ids.forEach(studentId => {
             const st = studentMap.get(studentId);
             if (!st) return;
@@ -263,6 +271,8 @@ export async function fetchSessionStudentsLite(sessionIds: string[]) {
                 name: `${st.firstname} ${st.lastname}`.trim(),
                 avatar: st.avatar,
                 attendance: attendanceMap.get(`${sessionId}:${studentId}`) ?? "not_marked",
+                // pressed Join (or was marked present by the admin): only these can be marked present/absent and rated
+                joined: joinedSet.has(`${sessionId}:${studentId}`),
                 chargeStatus: chargeMap.get(`${sessionId}:${studentId}`) ?? null,
                 // live sessions left — the attendance window warns before marking a student with 0
                 liveBalance: Number(st.liveBalance ?? 0),
@@ -700,6 +710,8 @@ export const getSessionStudents = async (req: Request, res: Response) => {
             studentId: sessionAttendance.studentId,
             status: sessionAttendance.status,
             attendedAt: sessionAttendance.attendedAt,
+            joinCount: sessionAttendance.joinCount,
+            joinedAt: sessionAttendance.joinedAt,
         })
         .from(sessionAttendance)
         .where(eq(sessionAttendance.sessionId, sessionId));
@@ -809,6 +821,7 @@ export const getSessionStudents = async (req: Request, res: Response) => {
                     attendedAt: attendance.attendedAt,
                 }
                 : { status: "not_marked", attendedAt: null },
+            joined: studentJoined(attendance),
             rating,
             pdfs: {
                 session_pdf: studentPdf?.session_pdf ?? effective.session_pdf ?? null,
