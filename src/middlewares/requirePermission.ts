@@ -122,7 +122,18 @@ export function hasPermission(
 export const requirePermission = (
     module: ModuleName,
     action: ActionName
-): RequestHandler => {
+): RequestHandler => guard([[module, action]]);
+
+/**
+ * Like requirePermission, but any ONE of these pairs is enough — for something several pages share
+ * (e.g. the student search used by parents, groups and sessions).
+ *
+ * @example
+ *   router.get("/search-students", requireAnyPermission([["groups", "View"], ["parents", "View"]]), …);
+ */
+export const requireAnyPermission = (pairs: [ModuleName, ActionName][]): RequestHandler => guard(pairs);
+
+function guard(pairs: [ModuleName, ActionName][]): RequestHandler {
     return async (req: Request, _res: Response, next: NextFunction) => {
         try {
             // ── 1. Must be authenticated ──────────────────────────────────
@@ -176,7 +187,8 @@ export const requirePermission = (
             }
 
             // ── 5. Check permission ───────────────────────────────────────
-            if (!hasPermission(merged, module, action)) {
+            if (!pairs.some(([module, action]) => hasPermission(merged, module, action))) {
+                const [module, action] = pairs[0];
                 throw new ForbiddenError(
                     `You don't have permission to ${action.toLowerCase()} ${module}. ` +
                     `Contact your administrator to request access.`
@@ -188,4 +200,4 @@ export const requirePermission = (
             next(err);
         }
     };
-};
+}

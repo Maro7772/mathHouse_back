@@ -12,6 +12,7 @@ import { randomUUID } from "crypto";
 import { Student } from "../../models/schema";
 
 import { samePhone, isSamePhone } from "../../utils/phone";
+import { notifyParentAdded } from "./myNotifications";
 import { and, ne } from "drizzle-orm";
 
 /**
@@ -84,6 +85,9 @@ export const createParent = async (req: Request, res: Response) => {
     if(uniqueStudentIds.length > 0){
         await db.update(Student).set({ parentphone: phoneNumber }).where(inArray(Student.id, uniqueStudentIds));
     }
+
+    // every other admin sees "New parent added: …" (bell + a toast)
+    await notifyParentAdded(id, uniqueStudentIds, (req as any).user?.id);
 
     return SuccessResponse(res,  {message:"create parent success", data: { id }});
 };

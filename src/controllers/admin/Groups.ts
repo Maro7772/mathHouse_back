@@ -9,6 +9,7 @@ import { eq, like, or, sql, inArray } from "drizzle-orm";
 import { SuccessResponse } from "../../utils/response";
 import { BadRequest } from "../../Errors/BadRequest";
 import { NotFound } from "../../Errors";
+import { phoneForms } from "../../utils/phone";
 
 // ===================== SELECT APIs للـ Dropdowns =====================
 
@@ -59,6 +60,19 @@ export const searchStudents = async (req: Request, res: Response) => {
     }
     const searchTerm = `%${q}%`;
     const offset = (Number(page) - 1) * Number(limit);
+    // a phone in any format: "01012345678", "+20 101 234 5678", "0512345678" all find "+201012345678" / "+966512345678"
+    // (digits only, without the leading 0, compared with the saved phone's digits)
+    // every way the typed number can be saved (utils/phone): "+20…" also finds "010…", and "010…" finds "+20…"
+    const bare = (v: string) => v.replace(/\D/g, "").replace(/^0+/, "");
+    const digits = [...new Set([bare(String(q)), ...phoneForms(String(q)).map(bare)])].filter((d) => d.length >= 4);
+    const match = or(
+        like(Student.firstname, searchTerm),
+        like(Student.lastname, searchTerm),
+        like(Student.nickname, searchTerm),
+        like(Student.email, searchTerm),
+        like(Student.phone, searchTerm),
+        ...digits.map((d) => sql`REGEXP_REPLACE(${Student.phone}, '[^0-9]', '') LIKE ${`%${d}%`}`),
+    );
 
     const students = await db
         .select({
@@ -72,13 +86,7 @@ export const searchStudents = async (req: Request, res: Response) => {
         })
         .from(Student)
         .where(
-            or(
-                like(Student.firstname, searchTerm),
-                like(Student.lastname, searchTerm),
-                like(Student.nickname, searchTerm),
-                like(Student.email, searchTerm),
-                like(Student.phone, searchTerm)
-            )
+match
         )
         .limit(Number(limit))
         .offset(offset);
@@ -88,13 +96,7 @@ export const searchStudents = async (req: Request, res: Response) => {
         .select({ total: sql<number>`count(*)` })
         .from(Student)
         .where(
-            or(
-                like(Student.firstname, searchTerm),
-                like(Student.lastname, searchTerm),
-                like(Student.nickname, searchTerm),
-                like(Student.email, searchTerm),
-                like(Student.phone, searchTerm)
-            )
+match
         );
 
     SuccessResponse(res, {
@@ -103,6 +105,7 @@ export const searchStudents = async (req: Request, res: Response) => {
             label: `${s.firstname} ${s.lastname}`,
             nickname: s.nickname,
             email: s.email,
+            phone: s.phone,
             liveBalance: Number(s.liveBalance ?? 0),
         })),
         pagination: {
