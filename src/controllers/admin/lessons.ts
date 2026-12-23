@@ -8,6 +8,7 @@ import { NotFound } from "../../Errors";
 import { chapters, lessons, lessonIdeas, category, courses, teachers, semesters, prices } from "../../models/schema";
 import { handleImageUpdate, validateAndSaveLogo, validateAndSavePdf, deleteImage } from "../../utils/handleImages";
 import { randomUUID } from "crypto";
+import { libraryGuids, videoMissing } from "../../utils/driveLinks";
 
 
 const lessonDetailedQuery = () =>
@@ -525,7 +526,11 @@ export const getIdeasByLessonId = async (req: Request, res: Response) => {
     const ideas = await db.select().from(lessonIdeas)
         .where(eq(lessonIdeas.lessonId, lessonId))
         .orderBy(asc(lessonIdeas.ideaOrder));
-    return SuccessResponse(res, { message: "Lesson ideas fetched successfully", ideas }, 200);
+    // a Drive video deleted from the video library (e.g. the Drive delete of 2026-12-07): the page says so
+    // instead of opening a player Bunny refuses. null = the library can't be asked → nothing is marked.
+    const guids = ideas.some((i) => i.bunnyGuid) ? await libraryGuids() : null;
+    const list = ideas.map((i) => ({ ...i, videoDeleted: videoMissing(i.bunnyGuid, guids) }));
+    return SuccessResponse(res, { message: "Lesson ideas fetched successfully", ideas: list }, 200);
 };
 
 export const swapIdeaOrder = async (req: Request, res: Response) => {

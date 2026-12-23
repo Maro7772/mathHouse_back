@@ -14,6 +14,7 @@ import {
     deleteBunnyVideo
 } from '../services/services';
 import { assetsInUse } from '../../utils/driveLinks';
+import { libraryGuids, videoMissing } from "../../utils/driveLinks";
 
 /** every file in a folder and the folders inside it */
 async function treeAssets(folderId: string) {
@@ -559,6 +560,11 @@ export const getLessonVideo = async (req: Request, res: Response) => {
 
         if (!videoAsset.bunnyGuid) {
             throw new BadRequest('Video is missing Bunny stream identifier');
+        }
+
+        // deleted from the video library (e.g. the Drive delete of 2026-12-07): say so, instead of a link Bunny refuses
+        if (videoMissing(videoAsset.bunnyGuid, await libraryGuids())) {
+            return res.status(410).json({ success: false, message: 'This video was deleted from the video library. Upload it again in Drive, then run Sync for its course to link it back.' });
         }
 
         if (videoAsset.status === 'failed') {
