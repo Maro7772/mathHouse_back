@@ -1331,11 +1331,15 @@ export const getStudentPackages = async (req: Request, res: Response) => {
             type: packages.type,
             categoryId: packages.categoryId,
             courseId: packages.courseId,
+            courseName: courses.name, // the course the package belongs to (shown under the package name)
+            categoryName: category.name,
             number: packages.number,
             price: packages.price,
             duration: packages.duration,
         })
         .from(packages)
+        .leftJoin(courses, eq(courses.id, packages.courseId))
+        .leftJoin(category, eq(category.id, packages.categoryId))
         .where(inArray(packages.categoryId, [...catIds]));
 
     // 4. جلب المشتريات التاريخية للباقات لهذا الطالب تحديداً
