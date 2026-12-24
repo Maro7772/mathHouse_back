@@ -1315,7 +1315,15 @@ export const getStudentPackages = async (req: Request, res: Response) => {
         });
     }
 
-    // 3. جلب الباقات المخصصة للسنة الدراسية (Category) الخاصة بهذا الطالب فقط
+    // 3. The packages of the student's category — and of every sub-category under it: a student is given a MAIN
+    //    category (e.g. "International Learning"), while packages are saved with their course's sub-category
+    //    (e.g. "IGCSE"), so an exact match showed no package at all.
+    const allCats = await db.select({ id: category.id, parent: category.parentCategoryId }).from(category);
+    const catIds = new Set<string>([student.categoryId]);
+    for (let grew = true; grew;) {
+        grew = false;
+        for (const c of allCats) if (c.parent && catIds.has(c.parent) && !catIds.has(c.id)) { catIds.add(c.id); grew = true; }
+    }
     const filteredPackages = await db
         .select({
             id: packages.id,
@@ -1328,7 +1336,7 @@ export const getStudentPackages = async (req: Request, res: Response) => {
             duration: packages.duration,
         })
         .from(packages)
-        .where(eq(packages.categoryId, student.categoryId));
+        .where(inArray(packages.categoryId, [...catIds]));
 
     // 4. جلب المشتريات التاريخية للباقات لهذا الطالب تحديداً
     const purchases = await db
@@ -1380,6 +1388,13 @@ export const getStudentPackages = async (req: Request, res: Response) => {
 export const purchasePackageForStudent = async (req: Request, res: Response) => {
     const { id } = req.params;
     const { packageId, paymentMethodId } = req.body;
+    // optional: the admin's own price (any amount, 0 allowed) and a note — without it, the package's price
+    const custom = req.body?.amount !== undefined && req.body?.amount !== null && req.body?.amount !== "";
+    const customAmount = custom ? Number(req.body.amount) : NaN;
+    if (custom && (!Number.isFinite(customAmount) || customAmount < 0 || customAmount > 10_000_000)) {
+        throw new BadRequest("Write the price (0 or more)");
+    }
+    const note = typeof req.body?.note === "string" ? req.body.note.trim().slice(0, 120) : "";
 
     if (!packageId) {
         throw new BadRequest("packageId is required");
@@ -1439,6 +1454,11 @@ export const purchasePackageForStudent = async (req: Request, res: Response) => 
     }
 
     const paymentId = uuidv4();
+    const amount = custom ? customAmount : Number(pkg.price);
+    const admin = String((req as any).user?.name || "admin");
+    const reason = (custom || note
+        ? `Sold by admin ${admin}: package "${pkg.name}" for ${amount} EGP${amount !== Number(pkg.price) ? ` (normal ${Number(pkg.price)} EGP)` : ""}${note ? ` — ${note}` : ""}`
+        : "Purchased and activated by Admin directly").slice(0, 255);
 
     await db.transaction(async (tx) => {
         await tx.insert(payment).values({
@@ -1447,11 +1467,13 @@ export const purchasePackageForStudent = async (req: Request, res: Response) => 
             parentId,
             purpose: "purchase",
             paymentMethodId: paymentMethodId,
-            amount: Number(pkg.price),
+            amount: Math.round(amount),
+            currency: "EGP",
+            currencyAmount: String(amount),
             source: "student",
             packageId: pkg.id,
             status: "completed",
-            reason: "Purchased and activated by Admin directly",
+            reason,
         });
 
         const amountToAdd = pkg.number;

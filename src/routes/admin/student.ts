@@ -19,6 +19,7 @@ import { giveFreePackage, listFreePackages } from "../../controllers/admin/freeP
 import { getStudentAvailability, setStudentAvailability } from "../../controllers/admin/studentAvailability";
 import { canSeeStudent } from "../../utils/assistants";
 import { ForbiddenError } from "../../Errors";
+import { getSellOptions, sellContent } from "../../controllers/admin/sellToStudent";
 
 const router = Router();
 
@@ -68,6 +69,9 @@ router.put("/:id",           validate(updateStudentSchema), requirePermission("s
 router.post("/:id/top-up-wallet",               validate(idParamsSchema, "params"), requirePermission("students", "Edit"), catchAsync(topUpWallet));
 router.put("/:id/lesson-attendance",  validate(idParamsSchema, "params"), requirePermission("students", "Edit"), catchAsync(saveLessonAttendance));
 router.post("/:id/enroll",                      validate(idParamsSchema, "params"), requirePermission("students", "Edit"), catchAsync(attendItems));
+// sell a course / chapter / lesson at the admin's price (controllers/admin/sellToStudent.ts)
+router.get("/:id/sell-options",                validate(idParamsSchema, "params"), requirePermission("students", "Edit"), catchAsync(getSellOptions));
+router.post("/:id/sell",                       validate(idParamsSchema, "params"), requirePermission("students", "Edit"), catchAsync(sellContent));
 router.post("/:id/packages",                    validate(idParamsSchema, "params"), requirePermission("students", "Edit"), catchAsync(purchasePackageForStudent));
 router.post("/:id/increase-lessons-duration",   validate(idParamsSchema, "params"), validate(increaseLessonsDurationSchema), requirePermission("students", "Edit"), catchAsync(increaseLessonsDuration));
 

@@ -172,11 +172,14 @@ export const getCoursesReport = async (_req: Request, res: Response) => {
         FROM courses co LEFT JOIN category cat ON cat.id = co.category_id`);
 
     // Revenue: completed payments tied to the course, through what they enrolled or the package they bought.
+    // A chapter or lesson bought on its own has no courseId on its row: its course comes from the chapter / lesson.
     const revenue = await rows(sql`
         SELECT x.courseId, SUM(x.amount) AS revenue, COUNT(*) AS payments FROM (
-            SELECT DISTINCT p.id, p.amount, e.courseId
+            SELECT DISTINCT p.id, p.amount, COALESCE(e.courseId, ch.course_id, l.course_id) AS courseId
             FROM payment p JOIN enrolledItems e ON e.paymentId = p.id
-            WHERE p.status = 'completed' AND p.isDeleted = 0 AND e.courseId IS NOT NULL
+            LEFT JOIN chapters ch ON ch.id = e.chapterId
+            LEFT JOIN lessons l ON l.id = e.lessonId
+            WHERE p.status = 'completed' AND p.isDeleted = 0 AND COALESCE(e.courseId, ch.course_id, l.course_id) IS NOT NULL
             UNION
             SELECT p.id, p.amount, pk.course_id AS courseId
             FROM payment p JOIN packages pk ON pk.id = p.packageId
