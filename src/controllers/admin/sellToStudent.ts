@@ -13,6 +13,24 @@ import { SuccessResponse } from "../../utils/response";
 import { NotFound } from "../../Errors/NotFound";
 import { BadRequest } from "../../Errors/BadRequest";
 import { samePhone } from "../../utils/phone";
+import { currencyRates, convertAmount } from "../../utils/region";
+
+/** EGP for 1 USD (Settings → Currencies); null when a rate is missing. */
+export async function egpPerUsd() {
+    const v = convertAmount(1, "USD", "EGP", await currencyRates());
+    return v == null ? null : Math.round(v * 100) / 100;
+}
+
+/** A sale the admin types in EGP or USD. The payment's `amount` is always EGP (reports / finance are in EGP);
+ *  a USD sale records currency "USD" + the dollars typed, and amount = their EGP value at today's rate. */
+export async function saleMoney(amount: number, currencyRaw: unknown) {
+    const currency = String(currencyRaw || "EGP").toUpperCase() === "USD" ? "USD" : "EGP";
+    if (currency === "EGP") return { currency, currencyAmount: amount, egp: Math.round(amount), label: `${amount} EGP` };
+    const rate = await egpPerUsd();
+    if (!rate) throw new BadRequest("The USD → EGP rate is missing — set it in Settings → Currencies");
+    const egp = Math.round(amount * rate);
+    return { currency, currencyAmount: amount, egp, label: `$${amount} (≈ ${egp} EGP)` };
+}
 
 type Kind = "course" | "chapter" | "lesson";
 const KINDS: Kind[] = ["course", "chapter", "lesson"];
@@ -54,15 +72,17 @@ export const getSellOptions = async (req: Request, res: Response) => {
     const item = await itemOf(type, String(req.query.itemId ?? ""));
     if (!item) throw new NotFound("Item not found");
     const [plans, methods, owned] = await Promise.all([
-        db.select({ id: prices.id, label: prices.durationLabel, days: prices.durationDays, price: prices.totalPriceEgp, isDefault: prices.isDefault })
+        db.select({ id: prices.id, label: prices.durationLabel, days: prices.durationDays, price: prices.totalPriceEgp, priceUsd: prices.totalPriceUsd, isDefault: prices.isDefault })
             .from(prices).where(and(eq(prices.targetType, type), eq(prices.targetId, item.id))),
         db.select({ id: paymentMethod.id, name: paymentMethod.name }).from(paymentMethod).where(eq(paymentMethod.isActive, true)),
         ownedBy(studentId, type, item),
     ]);
+    const rate = await egpPerUsd();
     return SuccessResponse(res, {
         item: { type, id: item.id, name: item.name },
-        plans: plans.map((p) => ({ ...p, price: Number(p.price ?? 0) })).sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.days - b.days),
+        plans: plans.map((p) => ({ ...p, price: Number(p.price ?? 0), priceUsd: Number(p.priceUsd ?? 0) })).sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.days - b.days),
         paymentMethods: methods,
+        egpPerUsd: rate, // to show "≈ N EGP" under a USD price
         owned, // "the whole course" | "this chapter" | "this lesson" | null
     });
 };
@@ -79,6 +99,7 @@ export const sellContent = async (req: Request, res: Response) => {
     if (amount > 10_000_000) throw new BadRequest("That price is too high");
     const paymentMethodId = String(req.body?.paymentMethodId ?? "");
     if (!paymentMethodId) throw new BadRequest("Choose the payment method");
+    const money = await saleMoney(amount, req.body?.currency);
     const extraDays = Math.max(0, Math.floor(Number(req.body?.extraDays) || 0));
     const note = typeof req.body?.note === "string" ? req.body.note.trim().slice(0, 150) : "";
 
@@ -94,7 +115,7 @@ export const sellContent = async (req: Request, res: Response) => {
 
     // the plan sets the duration (the default one when none is chosen); no plan → open with no end (or the extra days)
     const priceId = req.body?.priceId ? String(req.body.priceId) : null;
-    const [plan] = await db.select({ id: prices.id, days: prices.durationDays, label: prices.durationLabel, price: prices.totalPriceEgp }).from(prices)
+    const [plan] = await db.select({ id: prices.id, days: prices.durationDays, label: prices.durationLabel, price: prices.totalPriceEgp, priceUsd: prices.totalPriceUsd }).from(prices)
         .where(priceId
             ? and(eq(prices.id, priceId), eq(prices.targetType, type), eq(prices.targetId, item.id))
             : and(eq(prices.targetType, type), eq(prices.targetId, item.id), eq(prices.isDefault, true)))
@@ -110,14 +131,16 @@ export const sellContent = async (req: Request, res: Response) => {
     }
 
     const admin = String((req as any).user?.name || "admin");
-    const normal = plan ? Number(plan.price ?? 0) : null;
-    const reason = `Sold by admin ${admin}: ${type} "${item.name}" for ${amount} EGP${normal != null && normal !== amount ? ` (normal ${normal} EGP)` : ""}${note ? ` — ${note}` : ""}`.slice(0, 255);
+    const usd = money.currency === "USD";
+    const normal = plan ? Number((usd ? plan.priceUsd : plan.price) ?? 0) : null;
+    const normalText = normal == null ? "" : usd ? `$${normal}` : `${normal} EGP`;
+    const reason = `Sold by admin ${admin}: ${type} "${item.name}" for ${money.label}${normal != null && normal !== amount ? ` (normal ${normalText})` : ""}${note ? ` — ${note}` : ""}`.slice(0, 255);
 
     const paymentId = uuidv4();
     await db.transaction(async (tx) => {
         await tx.insert(payment).values({
-            id: paymentId, studentId, parentId, purpose: "purchase", paymentMethodId, amount: Math.round(amount),
-            source: "student", status: "completed", currency: "EGP", currencyAmount: String(amount), reason,
+            id: paymentId, studentId, parentId, purpose: "purchase", paymentMethodId, amount: money.egp,
+            source: "student", status: "completed", currency: money.currency, currencyAmount: String(money.currencyAmount), reason,
         });
         // an old (expired) row for exactly this item is opened again; otherwise a new one
         const exact = type === "course" ? eq(enrolledItems.courseId, item.id)
@@ -136,7 +159,7 @@ export const sellContent = async (req: Request, res: Response) => {
     });
 
     return SuccessResponse(res, {
-        message: `${item.name} sold to ${student.firstname} for ${amount} EGP`,
+        message: `${item.name} sold to ${student.firstname} for ${money.label}`,
         paymentId,
         expiresAt,
     });

@@ -5,6 +5,7 @@ import { studentAvailabilityPlans, studentAvailabilitySlots } from "../../models
 import { groupStudents } from "../../models/schema/admin/Groups";
 import { eq, ne, or, like, isNull, and, inArray, isNotNull, sql, gt, desc } from "drizzle-orm";
 import { SuccessResponse } from "../../utils/response";
+import { egpPerUsd, saleMoney } from "./sellToStudent";
 import { NotFound } from "../../Errors/NotFound";
 import { BadRequest } from "../../Errors/BadRequest";
 import bcrypt from "bcrypt";
@@ -927,6 +928,22 @@ export const getStudentContent = async (req: Request, res: Response) => {
     const enrolledChapterIds = new Set(existingEnrollments.filter(e => e.chapterId && !e.lessonId).map(e => e.chapterId));
     const enrolledLessonIds = new Set(existingEnrollments.map(e => e.lessonId).filter(Boolean));
 
+    // each item's normal price (the default plan, else the cheapest) in EGP and USD — shown in Enrollment
+    const allIds = [...courseIds, ...filteredChapters.map(c => c.id), ...filteredLessons.map(l => l.id)];
+    const planRows = allIds.length ? await db
+        .select({ targetId: prices.targetId, egp: prices.totalPriceEgp, usd: prices.totalPriceUsd, days: prices.durationDays, isDefault: prices.isDefault })
+        .from(prices).where(inArray(prices.targetId, allIds)) : [];
+    const priceOf = new Map<string, { egp: number; usd: number; days: number }>();
+    for (const p of planRows) {
+        const cur = { egp: Number(p.egp ?? 0), usd: Number(p.usd ?? 0), days: Number(p.days) || 0, isDefault: !!p.isDefault };
+        const had = priceOf.get(p.targetId) as any;
+        if (!had || (cur.isDefault && !had.isDefault) || (cur.isDefault === had.isDefault && cur.egp < had.egp)) priceOf.set(p.targetId, cur);
+    }
+    const price = (itemId: string) => {
+        const p = priceOf.get(itemId) as any;
+        return p ? { egp: p.egp, usd: p.usd, days: p.days } : null;
+    };
+
     // 7. 🚀 بناء هيكل الشجرة الذكي (الوراثي للتأكد من الشراء)
     const contentTree = filteredCourses.map(course => {
         const isCourseEnrolled = enrolledCourseIds.has(course.id);
@@ -934,6 +951,7 @@ export const getStudentContent = async (req: Request, res: Response) => {
         return {
             ...course,
             isEnrolled: isCourseEnrolled,
+            price: price(course.id),
             chapters: filteredChapters
                 .filter(ch => ch.courseId === course.id)
                 .sort((a, b) => a.order - b.order)
@@ -944,6 +962,7 @@ export const getStudentContent = async (req: Request, res: Response) => {
                     return {
                         ...chapter,
                         isEnrolled: isChapterEnrolled,
+                        price: price(chapter.id),
                         lessons: filteredLessons
                             .filter(ls => ls.chapterId === chapter.id)
                             .sort((a, b) => a.order - b.order)
@@ -954,6 +973,7 @@ export const getStudentContent = async (req: Request, res: Response) => {
                                 return {
                                     ...lesson,
                                     isEnrolled: isLessonEnrolled,
+                                    price: price(lesson.id),
                                 };
                             })
                     };
@@ -969,6 +989,7 @@ export const getStudentContent = async (req: Request, res: Response) => {
                 name: `${student.firstname} ${student.lastname}`,
             },
             content: contentTree,
+            egpPerUsd: await egpPerUsd(),
         }
     });
 };
@@ -1335,6 +1356,7 @@ export const getStudentPackages = async (req: Request, res: Response) => {
             categoryName: category.name,
             number: packages.number,
             price: packages.price,
+            priceUsd: packages.priceUsd,
             duration: packages.duration,
         })
         .from(packages)
@@ -1385,6 +1407,7 @@ export const getStudentPackages = async (req: Request, res: Response) => {
             },
             manualPaymentMethods: activeManualMethods, // 🚀 مصفوفة طرق الدفع اليدوية الجاهزة للـ Dropdown
             packages: packagesWithPurchases,
+            egpPerUsd: await egpPerUsd(), // to show "≈ N EGP" under a USD price
         }
     });
 };
@@ -1427,6 +1450,7 @@ export const purchasePackageForStudent = async (req: Request, res: Response) => 
             name: packages.name,
             type: packages.type,
             price: packages.price,
+            priceUsd: packages.priceUsd,
             number: packages.number,
         })
         .from(packages)
@@ -1458,10 +1482,14 @@ export const purchasePackageForStudent = async (req: Request, res: Response) => 
     }
 
     const paymentId = uuidv4();
-    const amount = custom ? customAmount : Number(pkg.price);
+    // currency "USD": the amount is in dollars (the package's USD price when none is typed); amount stays EGP
+    const usd = String(req.body?.currency || "").toUpperCase() === "USD";
+    const normal = Number((usd ? pkg.priceUsd : pkg.price) ?? 0);
+    const amount = custom ? customAmount : normal;
+    const money = await saleMoney(amount, usd ? "USD" : "EGP");
     const admin = String((req as any).user?.name || "admin");
-    const reason = (custom || note
-        ? `Sold by admin ${admin}: package "${pkg.name}" for ${amount} EGP${amount !== Number(pkg.price) ? ` (normal ${Number(pkg.price)} EGP)` : ""}${note ? ` — ${note}` : ""}`
+    const reason = (custom || note || usd
+        ? `Sold by admin ${admin}: package "${pkg.name}" for ${money.label}${amount !== normal ? ` (normal ${usd ? `$${normal}` : `${normal} EGP`})` : ""}${note ? ` — ${note}` : ""}`
         : "Purchased and activated by Admin directly").slice(0, 255);
 
     await db.transaction(async (tx) => {
@@ -1471,9 +1499,9 @@ export const purchasePackageForStudent = async (req: Request, res: Response) => 
             parentId,
             purpose: "purchase",
             paymentMethodId: paymentMethodId,
-            amount: Math.round(amount),
-            currency: "EGP",
-            currencyAmount: String(amount),
+            amount: money.egp,
+            currency: money.currency,
+            currencyAmount: String(money.currencyAmount),
             source: "student",
             packageId: pkg.id,
             status: "completed",

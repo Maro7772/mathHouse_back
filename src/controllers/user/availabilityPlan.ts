@@ -375,7 +375,8 @@ export const getMyAvailabilityPlanById = async (req: Request, res: Response) => 
         plan: {
             ...plan,
             slots,
-            proposedSessions,
+            // no meeting link here (the student joins from Upcoming sessions, where a locked session hides it)
+            proposedSessions: proposedSessions.map(({ sessionLink: _link, ...p }) => p),
         },
     });
 };

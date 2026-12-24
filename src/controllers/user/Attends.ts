@@ -18,6 +18,24 @@ import { resolveSessionMaterials, emptySessionMaterials, SessionMaterialsResult 
 import { processUpcomingSessionsDeductions } from "../../jobs/cronServices/sessionPackageCron";
 import { getLessonIdsBySession, markStudentPresent } from "../../utils/sessionAttendance";
 import { teacherFilesOf } from "../../utils/teacherFiles";
+import { lockedSessionIds } from "../../utils/sessionLock";
+
+/** The student's upcoming sessions (date order) that are locked: no live balance left for them (utils/sessionLock). */
+async function upcomingLocked(studentId: string): Promise<Set<string>> {
+    const { today, currentTime } = cairoNow();
+    const rows = await db
+        .selectDistinct({ id: sessions.id, status: sessions.status, d: sessions.sessionDate, t: sessions.timeFrom })
+        .from(sessions)
+        .where(and(
+            sql`(DATE(${sessions.sessionDate}) > ${today} OR (DATE(${sessions.sessionDate}) = ${today} AND ${sessions.timeTo} >= ${currentTime}))`,
+            enrolledSessionsFilter(studentId)
+        ))
+        .orderBy(sql`DATE(${sessions.sessionDate}) ASC, ${sessions.timeFrom} ASC`);
+    return lockedSessionIds(studentId, rows);
+}
+
+/** What a locked session shows: no link, no files (the date, time, teacher and lessons stay). */
+const LOCKED_PDFS = { session_pdf: null, teacher_explanation_pdf: null, session_answers_pdf: null, materials: [], materialsLocked: true };
 
 // ── config ────────────────────────────────────────────────────────────────────
 
@@ -336,9 +354,10 @@ export const getUpcomingSessions = async (req: Request, res: Response) => {
         }
     });
 
-    const [materialsMap, studentPdfsMap] = await Promise.all([
+    const [materialsMap, studentPdfsMap, locked] = await Promise.all([
         resolveSessionMaterials(sessionIds),
         fetchStudentPdfRows(studentId, sessionIds),
+        lockedSessionIds(studentId, sessionIds.map((id) => sessionsMap.get(id))),
     ]);
 
     const formattedSessions: any[] = [];
@@ -348,7 +367,8 @@ export const getUpcomingSessions = async (req: Request, res: Response) => {
         const isAttended = s.attendanceStatus === "present";
         const effective = materialsMap.get(sessionId) || emptySessionMaterials();
         const studentPdf = studentPdfsMap.get(sessionId);
-        const pdfData = resolvePdfs(s, isAttended, effective, studentPdf);
+        const isLocked = locked.has(sessionId); // no live balance for it: shown with a lock, link and files hidden
+        const pdfData = isLocked ? LOCKED_PDFS : resolvePdfs(s, isAttended, effective, studentPdf);
 
         formattedSessions.push({
             id: s.id,
@@ -356,7 +376,8 @@ export const getUpcomingSessions = async (req: Request, res: Response) => {
             sessionDate: s.sessionDate,
             timeFrom: s.timeFrom,
             timeTo: s.timeTo,
-            sessionLink: s.sessionLink,
+            sessionLink: isLocked ? null : s.sessionLink,
+            locked: isLocked,
             sessionRelationalType: s.sessionRelationalType,
             status: s.status,
             cancelReason: s.cancelReason,
@@ -581,14 +602,16 @@ export const getSessionDetails = async (req: Request, res: Response) => {
 
     const isAttended = attendance?.status === "present";
 
-    const [materialsMap, studentPdfsMap] = await Promise.all([
+    const [materialsMap, studentPdfsMap, lockedNow] = await Promise.all([
         resolveSessionMaterials([sessionId]),
         fetchStudentPdfRows(studentId, [sessionId]),
+        upcomingLocked(studentId),
     ]);
+    const isLocked = lockedNow.has(sessionId); // an upcoming session with no live balance for it
 
     const effective = materialsMap.get(sessionId) || emptySessionMaterials();
     const studentPdf = studentPdfsMap.get(sessionId);
-    const pdfData = resolvePdfs(session, isAttended, effective, studentPdf);
+    const pdfData = isLocked ? LOCKED_PDFS : resolvePdfs(session, isAttended, effective, studentPdf);
     // every file the teacher shared (after attending, like the explanation PDF); a personal one comes first
     const teacherFiles = isAttended ? [
         ...(studentPdf?.teacher_explanation_pdf ? [{ id: "personal", name: "Your personal explanation", url: studentPdf.teacher_explanation_pdf }] : []),
@@ -644,8 +667,9 @@ export const getSessionDetails = async (req: Request, res: Response) => {
             endDate: session.endDate,
             timeFrom: session.timeFrom,
             timeTo: session.timeTo,
-            sessionLink: session.sessionLink,
-            materialLink: session.materialLink,
+            sessionLink: isLocked ? null : session.sessionLink,
+            materialLink: isLocked ? null : session.materialLink,
+            locked: isLocked,
             recordingLink: isAttended ? session.recordingLink || null : null,
             sessionRelationalType: session.sessionRelationalType,
             ...pdfData,
@@ -682,6 +706,9 @@ export const joinSession = async (req: Request, res: Response) => {
 
     if (!(await isEnrolled(studentId, sessionId))) {
         throw new NotFound("You are not enrolled in this session");
+    }
+    if ((await upcomingLocked(studentId)).has(sessionId)) {
+        throw new BadRequest("This session is locked — you have no live sessions left. Buy a live package to unlock it.");
     }
 
     await db.transaction(async (tx) => {
