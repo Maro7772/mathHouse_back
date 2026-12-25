@@ -73,7 +73,8 @@ export const updateCategory = async (req: Request, res: Response) => {
         name: name || existingCategory[0].name,
         description: description || existingCategory[0].description,
         image: imageUrl || existingCategory[0].image,
-        parentCategoryId: parentCategoryId || existingCategory[0].parentCategoryId
+        // sent empty / null → no parent any more (it becomes a main category); not sent → unchanged
+        parentCategoryId: parentCategoryId !== undefined ? (parentCategoryId || null) : existingCategory[0].parentCategoryId
     }).where(eq(category.id, id));
 
     return SuccessResponse(res, { message: "Category updated successfully" }, 200);

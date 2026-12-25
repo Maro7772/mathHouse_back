@@ -108,6 +108,46 @@ export const selectLesson = async (req: Request, res: Response) => {
     return SuccessResponse(res, { lessons: lessonsList });
 };
 
+/**
+ * Category / sub-category / course / chapters / lessons of a session, checked against the COURSE:
+ * the course decides where it sits. A course saved straight under a main category (no sub-category) is fine —
+ * the form hides Sub-Category then, and sends no sub-category (or the category itself).
+ * Chapters / lessons are checked through their course (their own category column may be out of date).
+ */
+async function checkSessionAcademics(a: { categoryId?: string | null; subCategoryId?: string | null; courseId: string; chapterIds: string[]; lessonIds: string[] }) {
+    const [course] = await db.select({ id: courses.id, categoryId: courses.categoryId }).from(courses).where(eq(courses.id, a.courseId)).limit(1);
+    if (!course) throw new BadRequest("Course not found");
+    // the course's category and every category above it (sub-category → main category)
+    const all = await db.select({ id: category.id, parent: category.parentCategoryId }).from(category);
+    const parentOf = new Map(all.map((c) => [c.id, c.parent]));
+    const chain: string[] = [];
+    for (let id: string | null | undefined = course.categoryId; id && !chain.includes(id); id = parentOf.get(id)) chain.push(id);
+    const main = chain[chain.length - 1];
+    if (a.categoryId && a.categoryId !== main && !chain.includes(a.categoryId)) {
+        throw new BadRequest("This course isn't in the selected category — pick the category again");
+    }
+    if (a.subCategoryId && a.subCategoryId !== a.categoryId && !chain.includes(a.subCategoryId)) {
+        throw new BadRequest("This course isn't in the selected sub-category — pick the sub-category again");
+    }
+
+    if (a.chapterIds.length) {
+        const chaptersList = await db.select({ id: chapters.id, courseId: chapters.courseId }).from(chapters).where(inArray(chapters.id, a.chapterIds));
+        if (chaptersList.length !== new Set(a.chapterIds).size) throw new BadRequest("One or more chapters not found");
+        const bad = chaptersList.filter((ch) => ch.courseId !== a.courseId);
+        if (bad.length) throw new BadRequest(`Chapters [${bad.map((c) => c.id).join(", ")}] do not belong to the selected course`);
+    }
+    if (a.lessonIds.length) {
+        const lessonsList = await db.select({ id: lessons.id, chapterId: lessons.chapterId }).from(lessons).where(inArray(lessons.id, a.lessonIds));
+        if (lessonsList.length !== new Set(a.lessonIds).size) throw new BadRequest("One or more lessons not found");
+        const chapterIdSet = new Set<string>(a.chapterIds);
+        const lessonChapters = await db.select({ id: chapters.id, courseId: chapters.courseId }).from(chapters)
+            .where(inArray(chapters.id, [...new Set(lessonsList.map((l) => l.chapterId))]));
+        const courseOfChapter = new Map(lessonChapters.map((c) => [c.id, c.courseId]));
+        const bad = lessonsList.filter((l) => courseOfChapter.get(l.chapterId) !== a.courseId || (chapterIdSet.size > 0 && !chapterIdSet.has(l.chapterId)));
+        if (bad.length) throw new BadRequest(`Lessons [${bad.map((l) => l.id).join(", ")}] do not belong to the selected course / chapters`);
+    }
+}
+
 type GradeType = "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "10" | "11" | "12" | "13";
 
 export const selectStudents = async (req: Request, res: Response) => {
@@ -226,12 +266,10 @@ export const createSession = async (req: Request, res: Response) => {
         !scheduleType ||
         !teacherId ||
         !sessionRelationalType ||
-        !categoryId ||
-        !subCategoryId ||
         !courseId
     ) {
         throw new BadRequest(
-            "Missing or invalid required fields: name, scheduleType, teacherId, sessionRelationalType, categoryId, subCategoryId, courseId"
+            "Missing or invalid required fields: name, scheduleType, teacherId, sessionRelationalType, courseId"
         );
     }
 
@@ -322,61 +360,8 @@ export const createSession = async (req: Request, res: Response) => {
     // not double-booked and inside the teacher's working hours — for every date (one-off or repeating)
     await assertTeacherFree(teacherId, targetSchedules);
 
-    // ── 5. Category hierarchy validation ─────────────────────────────────
-    const parentCat = await db.select().from(category).where(eq(category.id, categoryId)).limit(1);
-    if (parentCat.length === 0) throw new BadRequest("Category not found");
-
-    const subCat = await db.select().from(category).where(eq(category.id, subCategoryId)).limit(1);
-    if (subCat.length === 0) throw new BadRequest("Sub-category not found");
-    if (subCat[0].parentCategoryId !== categoryId) {
-        throw new BadRequest("Sub-category does not belong to the selected category");
-    }
-
-    // ── 6. Course validation (must belong to subCategoryId) ──────────────
-    const course = await db
-        .select()
-        .from(courses)
-        .where(and(eq(courses.id, courseId), eq(courses.categoryId, subCategoryId)))
-        .limit(1);
-    if (course.length === 0) {
-        throw new BadRequest("Course does not belong to the selected sub-category");
-    }
-
-    // ── 7. Chapters validation ────────────────────────────────────────────
-    if (effectiveChapterIds.length > 0) {
-        const chaptersList = await db.select().from(chapters).where(inArray(chapters.id, effectiveChapterIds));
-        if (chaptersList.length !== effectiveChapterIds.length) {
-            throw new BadRequest("One or more chapters not found");
-        }
-
-        const invalidChapters = chaptersList.filter(
-            ch => ch.courseId !== courseId || ch.categoryId !== subCategoryId
-        );
-        if (invalidChapters.length > 0) {
-            throw new BadRequest(
-                `Chapters [${invalidChapters.map(c => c.id).join(", ")}] do not belong to the selected course / sub-category`
-            );
-        }
-    }
-
-    // ── 8. Lessons validation ─────────────────────────────────────────────
-    if (effectiveLessonIds.length > 0) {
-        const lessonsList = await db.select().from(lessons).where(inArray(lessons.id, effectiveLessonIds));
-        if (lessonsList.length !== effectiveLessonIds.length) {
-            throw new BadRequest("One or more lessons not found");
-        }
-
-        const chapterIdSet = new Set<string>(effectiveChapterIds);
-        const invalidLessons = lessonsList.filter(
-            l => l.courseId !== courseId || l.categoryId !== subCategoryId ||
-                (chapterIdSet.size > 0 && !chapterIdSet.has(l.chapterId))
-        );
-        if (invalidLessons.length > 0) {
-            throw new BadRequest(
-                `Lessons [${invalidLessons.map(l => l.id).join(", ")}] do not belong to the selected course / chapters / sub-category`
-            );
-        }
-    }
+    // ── 5–8. Category / course / chapters / lessons (checked against the course) ──
+    await checkSessionAcademics({ categoryId, subCategoryId, courseId, chapterIds: effectiveChapterIds, lessonIds: effectiveLessonIds });
 
     let linkedExam: typeof Exams.$inferSelect | undefined;
     if (examId) {
@@ -764,13 +749,14 @@ export const getSessionById = async (req: Request, res: Response) => {
             id: courses.id,
             name: courses.name,
         },
+        // a course saved straight under a main category: that is its category, and it has no sub-category
         subcategory: {
-            id: category.id,
-            name: category.name,
+            id: sql<string | null>`CASE WHEN ${parentCategory.id} IS NULL THEN NULL ELSE ${category.id} END`,
+            name: sql<string | null>`CASE WHEN ${parentCategory.id} IS NULL THEN NULL ELSE ${category.name} END`,
         },
         category: {
-            id: parentCategory.id,
-            name: parentCategory.name,
+            id: sql<string>`COALESCE(${parentCategory.id}, ${category.id})`,
+            name: sql<string>`COALESCE(${parentCategory.name}, ${category.name})`,
         },
     })
         .from(sessionLessons)
@@ -1000,14 +986,12 @@ export const updateSession = async (req: Request, res: Response) => {
     const isChangingAcademics = categoryId || subCategoryId || courseId || chapterIds || lessonIds;
     if (isChangingAcademics) {
         if (
-            !categoryId ||
-            !subCategoryId ||
             !courseId ||
             !Array.isArray(chapterIds) || chapterIds.length === 0 ||
             !Array.isArray(lessonIds)  || lessonIds.length === 0
         ) {
             throw new BadRequest(
-                "When updating academic content, all of categoryId, subCategoryId, courseId, chapterIds[], lessonIds[] must be provided together"
+                "When updating academic content, courseId, chapterIds[] and lessonIds[] must be provided together"
             );
         }
     }
@@ -1096,51 +1080,9 @@ export const updateSession = async (req: Request, res: Response) => {
         if (teacher.length === 0) throw new BadRequest("Teacher not found");
     }
 
-    // ── 6. Category hierarchy validation ─────────────────────────────────
+    // ── 6–9. Category / course / chapters / lessons (checked against the course) ──
     if (isChangingAcademics) {
-        const parentCat = await db.select().from(category).where(eq(category.id, categoryId)).limit(1);
-        if (parentCat.length === 0) throw new BadRequest("Category not found");
-
-        const subCat = await db.select().from(category).where(eq(category.id, subCategoryId)).limit(1);
-        if (subCat.length === 0) throw new BadRequest("Sub-category not found");
-        if (subCat[0].parentCategoryId !== categoryId) {
-            throw new BadRequest("Sub-category does not belong to the selected category");
-        }
-
-        // ── 7. Course validation ──────────────────────────────────────────
-        const course = await db
-            .select()
-            .from(courses)
-            .where(and(eq(courses.id, courseId), eq(courses.categoryId, subCategoryId)))
-            .limit(1);
-        if (course.length === 0) throw new BadRequest("Course does not belong to the selected sub-category");
-
-        // ── 8. Chapters validation ────────────────────────────────────────
-        const chaptersList = await db.select().from(chapters).where(inArray(chapters.id, chapterIds));
-        if (chaptersList.length !== chapterIds.length) throw new BadRequest("One or more chapters not found");
-
-        const invalidChapters = chaptersList.filter(
-            ch => ch.courseId !== courseId || ch.categoryId !== subCategoryId
-        );
-        if (invalidChapters.length > 0) {
-            throw new BadRequest(
-                `Chapters [${invalidChapters.map(c => c.id).join(", ")}] do not belong to the selected course / sub-category`
-            );
-        }
-
-        // ── 9. Lessons validation ─────────────────────────────────────────
-        const lessonsList = await db.select().from(lessons).where(inArray(lessons.id, lessonIds));
-        if (lessonsList.length !== lessonIds.length) throw new BadRequest("One or more lessons not found");
-
-        const chapterIdSet = new Set<string>(chapterIds);
-        const invalidLessons = lessonsList.filter(
-            l => l.courseId !== courseId || l.categoryId !== subCategoryId || !chapterIdSet.has(l.chapterId)
-        );
-        if (invalidLessons.length > 0) {
-            throw new BadRequest(
-                `Lessons [${invalidLessons.map(l => l.id).join(", ")}] do not belong to the selected course / chapters / sub-category`
-            );
-        }
+        await checkSessionAcademics({ categoryId, subCategoryId, courseId, chapterIds, lessonIds });
     }
 
     // ── 10. Groups validation ─────────────────────────────────────────────
