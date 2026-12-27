@@ -73,8 +73,11 @@ export const updateMeetingLink = async (req: Request, res: Response) => {
     await db.update(sessions).set({ session_link: link }).where(eq(sessions.id, session.id));
 
     const { today, currentTime } = cairoNow();
+    // replaced on the session day, before its end or while it runs over (up to 90 min after the planned end —
+    // students who joined can still press Rejoin then)
+    const toMin = (t: string) => { const [h, m] = String(t).split(":").map(Number); return h * 60 + (m || 0); };
     const replacedToday = !!link && !!session.sessionLink && link !== session.sessionLink
-        && cairoDay(session.sessionDate) === today && String(session.timeTo) >= currentTime;
+        && cairoDay(session.sessionDate) === today && toMin(String(session.timeTo)) + 90 >= toMin(currentTime);
     let notified = 0;
     if (replacedToday) {
         const ids = [...(await assignedStudentIds(session.id))];

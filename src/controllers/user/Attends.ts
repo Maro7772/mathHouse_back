@@ -250,6 +250,10 @@ async function fetchIdeasByLesson(lessonIds: string[]) {
     return ideasByLesson;
 }
 
+/** A student who already joined can rejoin (the teacher's latest link) until this long after the planned end:
+ *  a class restarted on a new meeting link often runs over. (The student site uses the same 90 minutes.) */
+const REJOIN_AFTER_END = "01:30:00";
+
 // ── Controllers ───────────────────────────────────────────────────────────────
 
 export const getUpcomingSessions = async (req: Request, res: Response) => {
@@ -307,9 +311,11 @@ export const getUpcomingSessions = async (req: Request, res: Response) => {
             sql`(
                 DATE(${sessions.sessionDate}) > ${today}
                 OR (DATE(${sessions.sessionDate}) = ${today} AND ${sessions.timeTo} >= ${currentTime})
+                OR (DATE(${sessions.sessionDate}) = ${today} AND ${sessionAttendance.status} = 'present'
+                    AND ADDTIME(${sessions.timeTo}, ${REJOIN_AFTER_END}) >= ${currentTime})
             )`,
-            // an attended session stays here while it runs today, so the student can rejoin
-            // (e.g. the Zoom meeting ended early and the teacher sent a new link)
+            // an attended session stays here while it runs today — and up to REJOIN_AFTER_END after its planned end,
+            // since a class restarted on a new link (e.g. Zoom's time limit) often runs over — so the student can rejoin
             or(
                 sql`${sessionAttendance.status} IS NULL`,
                 sql`${sessionAttendance.status} != 'present'`,
