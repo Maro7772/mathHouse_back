@@ -232,7 +232,7 @@ function getRecurringDates(startDate: string, endDate: string, allowedDays: numb
 
 export const createSession = async (req: Request, res: Response) => {
     const {
-        name,
+        name: typedName,        // optional — left empty, the session is named after its lesson(s) (or its exam)
         scheduleType,           // "once" | "repeat"
         sessionDate,            // required when scheduleType === "once"
         timeFrom,               // required when scheduleType === "once"
@@ -262,14 +262,13 @@ export const createSession = async (req: Request, res: Response) => {
 
     // ── 1. Required field presence (General fields) ────────────────────────
     if (
-        !name ||
         !scheduleType ||
         !teacherId ||
         !sessionRelationalType ||
         !courseId
     ) {
         throw new BadRequest(
-            "Missing or invalid required fields: name, scheduleType, teacherId, sessionRelationalType, courseId"
+            "Missing or invalid required fields: scheduleType, teacherId, sessionRelationalType, courseId"
         );
     }
 
@@ -402,6 +401,19 @@ export const createSession = async (req: Request, res: Response) => {
     }
 
     // ── 13. Process and save session-level PDFs (base64 → disk) ──────────
+    // no name typed → the lesson's name ("Lesson A + 2 more" for several), else the exam's title
+    let name = typeof typedName === "string" ? typedName.trim() : "";
+    if (!name) {
+        const lessonNames = effectiveLessonIds.length
+            ? (await db.select({ id: lessons.id, name: lessons.name, order: lessons.order }).from(lessons).where(inArray(lessons.id, effectiveLessonIds)))
+                .sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).map((l) => l.name)
+            : [];
+        name = lessonNames.length ? (lessonNames.length === 1 ? lessonNames[0] : `${lessonNames[0]} + ${lessonNames.length - 1} more`)
+            : linkedExam?.title || "";
+        if (!name) throw new BadRequest("Write a session name, or pick its lesson so it can be named after it");
+        name = name.slice(0, 240);
+    }
+
     let savedSessionPdf: string | null = null;
     let savedSessionAnswersPdf: string | null = null;
 

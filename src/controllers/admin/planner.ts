@@ -579,3 +579,142 @@ export const setStudentPlannerActive = async (req: Request, res: Response) => {
     await db.execute(sql`UPDATE student SET planner_active = ${active ? 1 : 0} WHERE id = ${id}`);
     return SuccessResponse(res, { message: active ? "Student is active — you'll get planner alerts" : "Student is inactive — no planner alerts", active });
 };
+
+// ─────────────────────────────────────────────────────────────────────────────
+// GET /admin/planner/student-day?date=YYYY-MM-DD  (default: today in Cairo)
+// Admin → Live → Student Timetable: every student who is free that day (their latest study-plan free times
+// for that weekday or date) or has a session that day — their free times, their sessions, the free time
+// still open, and whether they still need a session. "Create session" opens Add session for them.
+// ─────────────────────────────────────────────────────────────────────────────
+export const getStudentDay = async (req: Request, res: Response) => {
+    const today = cairoNow().today;
+    const date = typeof req.query.date === "string" && ISO.test(req.query.date) ? req.query.date : today;
+    const weekday = WEEKDAYS[new Date(`${date}T12:00:00`).getDay()];
+
+    // free times that day, from each student's latest (not cancelled) study plan
+    const freeRows = await rows(sql`
+        SELECT p.student_id AS studentId, p.id AS planId, p.status AS planStatus,
+               TIME_FORMAT(sl.time_from, '%H:%i') AS f, TIME_FORMAT(sl.time_to, '%H:%i') AS t
+        FROM student_availability_plans p
+        JOIN student_availability_slots sl ON sl.plan_id = p.id
+        WHERE p.status <> 'cancelled'
+          AND p.created_at = (SELECT MAX(p2.created_at) FROM student_availability_plans p2
+                              WHERE p2.student_id = p.student_id AND p2.status <> 'cancelled')
+          AND (sl.specific_date = ${date} OR (sl.specific_date IS NULL AND sl.day_of_week = ${weekday}))
+        ORDER BY sl.time_from`);
+
+    // that day's sessions of every student: booked directly, through a group, or proposed in a plan (waiting for them)
+    const sessRows = await rows(sql`
+        SELECT x.studentId, x.via, s.id, s.name, s.status, s.session_relational_type AS type,
+               TIME_FORMAT(s.time_from, '%H:%i') AS timeFrom, TIME_FORMAT(s.time_to, '%H:%i') AS timeTo, t.name AS teacher
+        FROM (
+            SELECT su.student_id AS studentId, su.session_id AS sessionId, 'direct' AS via FROM session_users su
+            UNION SELECT gs.student_id, sg.session_id, 'group' FROM session_groups sg JOIN group_students gs ON gs.group_id = sg.group_id
+            UNION SELECT p.student_id, ps.session_id, 'proposed' FROM student_plan_sessions ps
+                  JOIN student_availability_plans p ON p.id = ps.plan_id
+                  WHERE ps.student_response = 'pending' AND p.status = 'plan_proposed'
+        ) x
+        JOIN sessions s ON s.id = x.sessionId
+        LEFT JOIN teachers t ON t.id = s.teacher_id
+        WHERE s.session_date = ${date}
+          AND NOT EXISTS (SELECT 1 FROM student_cancel_requests cr WHERE cr.session_id = s.id AND cr.student_id = x.studentId AND cr.status = 'accepted')
+        ORDER BY s.time_from`);
+
+    const ids = [...new Set([...freeRows.map((r) => r.studentId), ...sessRows.map((r) => r.studentId)])];
+    const people = ids.length ? await rows(sql`
+        SELECT st.id, CONCAT(st.first_name, ' ', st.last_name) AS name, st.nickname, st.phone, st.live_balance AS liveBalance,
+               st.planner_active AS active, g.name AS grade
+        FROM student st LEFT JOIN grade g ON g.id = st.grade
+        WHERE st.id IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})`) : [];
+
+    // the courses each student has open (bought the course, or a chapter / lesson of it) — to put students of one course together
+    const courseRows = ids.length ? await rows(sql`
+        SELECT DISTINCT e.studentId, co.id, co.name
+        FROM enrolledItems e
+        LEFT JOIN chapters ch ON ch.id = e.chapterId
+        LEFT JOIN lessons l ON l.id = e.lessonId
+        JOIN courses co ON co.id = COALESCE(e.courseId, ch.course_id, l.course_id)
+        WHERE e.status = 'active' AND (e.expiresAt IS NULL OR e.expiresAt > NOW())
+          AND e.studentId IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})
+        ORDER BY co.name`) : [];
+
+    const by = <T extends Row>(arr: T[]) => { const m = new Map<string, T[]>(); arr.forEach((r) => m.set(r.studentId, [...(m.get(r.studentId) || []), r])); return m; };
+    const F = by(freeRows), S = by(sessRows), C = by(courseRows);
+    const fromMin = (n: number) => `${String(Math.floor(n / 60)).padStart(2, "0")}:${String(n % 60).padStart(2, "0")}`;
+
+    const students = people.map((p) => {
+        // merge overlapping free windows
+        const free: { from: string; to: string }[] = [];
+        (F.get(p.id) || []).map((r) => [toMin(r.f), toMin(r.t)]).sort((a, b) => a[0] - b[0]).forEach(([a, b]) => {
+            const last = free[free.length - 1];
+            if (last && a <= toMin(last.to)) { if (b > toMin(last.to)) last.to = fromMin(b); }
+            else free.push({ from: fromMin(a), to: fromMin(b) });
+        });
+        const seen = new Set<string>();
+        const sessionsList = (S.get(p.id) || []).filter((s) => !seen.has(s.id) && seen.add(s.id)).map((s) => ({
+            id: s.id, name: s.name, status: s.status, type: s.type, via: s.via, timeFrom: s.timeFrom, timeTo: s.timeTo, teacher: s.teacher || null,
+        }));
+        // the free time left once their (not cancelled) sessions are taken out
+        const busy = sessionsList.filter((s) => s.status !== "cancelled").map((s) => [toMin(s.timeFrom), toMin(s.timeTo)]);
+        const open: { from: string; to: string }[] = [];
+        free.forEach((w) => {
+            let parts = [[toMin(w.from), toMin(w.to)]];
+            busy.forEach(([a, b]) => { parts = parts.flatMap(([x, y]) => (b <= x || a >= y ? [[x, y]] : [[x, Math.min(a, y)], [Math.max(b, x), y]].filter(([m, n]) => n - m > 0))); });
+            parts.filter(([x, y]) => y - x >= 30).forEach(([x, y]) => open.push({ from: fromMin(x), to: fromMin(y) }));
+        });
+        const booked = sessionsList.some((s) => s.status !== "cancelled");
+        return {
+            id: p.id, name: String(p.name || "").trim(), nickname: p.nickname || null, phone: p.phone || null, grade: p.grade || null,
+            liveBalance: Number(p.liveBalance ?? 0), active: Boolean(Number(p.active ?? 1)),
+            planStatus: (F.get(p.id) || [])[0]?.planStatus || null,
+            courses: (C.get(p.id) || []).map((c) => ({ id: c.id, name: c.name })),
+            free, open, sessions: sessionsList,
+            // free that day and nothing booked yet → needs a session
+            status: free.length && !booked ? "needs" : booked ? "booked" : "none",
+        };
+    }).sort((a, b) => ({ needs: 0, booked: 1, none: 2 } as any)[a.status] - ({ needs: 0, booked: 1, none: 2 } as any)[b.status]
+        || (a.free[0]?.from || a.sessions[0]?.timeFrom || "99").localeCompare(b.free[0]?.from || b.sessions[0]?.timeFrom || "99")
+        || a.name.localeCompare(b.name));
+
+    // the courses on this day's list, with how many of the students have each (the page's course filter)
+    const courseCount = new Map<string, { id: string; name: string; students: number }>();
+    students.forEach((st) => st.courses.forEach((c) => {
+        const x = courseCount.get(c.id) || { id: c.id, name: c.name, students: 0 };
+        x.students++; courseCount.set(c.id, x);
+    }));
+
+    return SuccessResponse(res, {
+        date, weekday, today,
+        courses: [...courseCount.values()].sort((a, b) => b.students - a.students || a.name.localeCompare(b.name)),
+        counts: {
+            free: students.filter((s) => s.free.length).length,
+            needs: students.filter((s) => s.status === "needs").length,
+            booked: students.filter((s) => s.status === "booked").length,
+            sessions: new Set(students.flatMap((s) => s.sessions.filter((x) => x.status !== "cancelled").map((x) => x.id))).size,
+        },
+        students,
+    });
+};
+
+// GET /admin/planner/students-free?date&timeFrom&timeTo&studentIds=a,b — Add session: are the picked students free then?
+export const getStudentsFreeAt = async (req: Request, res: Response) => {
+    const date = String(req.query.date || ""), timeFrom = String(req.query.timeFrom || ""), timeTo = String(req.query.timeTo || "");
+    const ids = String(req.query.studentIds || "").split(",").map((x) => x.trim()).filter(Boolean).slice(0, 200);
+    if (!ISO.test(date) || !/^\d{2}:\d{2}/.test(timeFrom) || !/^\d{2}:\d{2}/.test(timeTo)) throw new BadRequest("date, timeFrom and timeTo are required");
+    assertTimes(date, timeFrom, timeTo);
+    if (!ids.length) return SuccessResponse(res, { students: [] });
+    const skip = req.query.skipSessionId ? [String(req.query.skipSessionId)] : [];
+    const [booked, free, named] = await Promise.all([bookingsAt(date, timeFrom, timeTo, skip), studentFreeTimes(ids),
+        rows(sql`SELECT id, CONCAT(first_name, ' ', last_name) AS name FROM student WHERE id IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})`)]);
+    const nameOf = new Map(named.map((r) => [r.id, String(r.name || "").trim()]));
+    const from = toMin(timeFrom), to = toMin(timeTo);
+    const dayName = DAY_NAMES[dayIndex(date)];
+    const students = ids.map((id) => {
+        const slots = free.get(id);
+        const today = (slots || []).filter((x) => (x.specificDate ? String(x.specificDate).slice(0, 10) === date : x.dayName === dayName))
+            .map((x) => `${String(x.f).slice(0, 5)}–${String(x.t).slice(0, 5)}`);
+        const state = booked.students.has(id) ? "busy" : !slots ? "unknown" : slots.some((x) => slotCovers(x, date, from, to)) ? "free" : "off";
+        return { id, name: nameOf.get(id) || "Student", state, freeThatDay: [...new Set(today)] };
+    });
+    return SuccessResponse(res, { students });
+};
