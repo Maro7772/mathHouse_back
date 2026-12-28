@@ -13,7 +13,8 @@ import { eq, and, or, inArray, sql, desc, asc } from "drizzle-orm";
 import { SuccessResponse } from "../../utils/response";
 import { NotFound, UnauthorizedError } from "../../Errors";
 import { BadRequest } from "../../Errors/BadRequest";
-import { validateAndSavePdf, deleteImage } from "../../utils/handleImages";
+import { validateAndSavePdf, deleteImage, saveBuffer } from "../../utils/handleImages";
+import { documentExt } from "../../utils/documents";
 import { generateSecureStreamUrl } from "../../drive/services/services";
 import { resolveSessionMaterials, emptySessionMaterials } from "../../utils/sessionMaterials";
 import { getChargeStatuses } from "../../utils/sessionAttendance";
@@ -845,9 +846,10 @@ export const getSessionStudents = async (req: Request, res: Response) => {
 export const uploadTeacherExplanationPdf = async (req: Request, res: Response) => {
     const teacherId = getTeacherId(req);
     const { id: sessionId } = req.params;
-    const { teacher_explanation_pdf, session_link, studentId } = req.body;
+    const { teacher_explanation_pdf, session_link, studentId } = req.body || {};
+    const uploaded = req.file; // sent as a file upload (big files); older pages send a base64 data URL
 
-    if (!teacher_explanation_pdf && !session_link) {
+    if (!uploaded && !teacher_explanation_pdf && !session_link) {
         throw new BadRequest("Either teacher_explanation_pdf or session_link is required");
     }
 
@@ -860,7 +862,9 @@ export const uploadTeacherExplanationPdf = async (req: Request, res: Response) =
 
     // Handle teacher explanation PDF upload
     let savedPdfUrl: string | null = null;
-    if (teacher_explanation_pdf) {
+    if (uploaded) {
+        savedPdfUrl = await saveUploadedDocument(req, uploaded);
+    } else if (teacher_explanation_pdf) {
         if (teacher_explanation_pdf.startsWith("http")) {
             savedPdfUrl = teacher_explanation_pdf;
         } else {
@@ -1038,6 +1042,12 @@ export const saveRecordingLink = async (req: Request, res: Response) => {
 
 // ── The teacher's files (several per session) ────────────────────────────────
 
+/** A PDF / PowerPoint sent as a file upload → saved under uploads/session-pdfs (anything else refused). */
+const saveUploadedDocument = async (req: Request, f: Express.Multer.File) => {
+    const ext = documentExt(f.buffer, f.mimetype, f.originalname);
+    return saveBuffer(f.buffer, ext, req, "session-pdfs");
+};
+
 /** Only files uploaded here are removed from disk — never a Drive file or a link that other pages may use. */
 const removeUploadedFile = async (url: string | null | undefined) => {
     if (url && url.includes("/uploads/session-pdfs/")) await deleteImage(url).catch(() => {});
@@ -1063,10 +1073,12 @@ export const addTeacherFile = async (req: Request, res: Response) => {
     const teacherId = getTeacherId(req);
     const session = await ownSessionForFiles(teacherId, req.params.id);
     if (session.status === "cancelled") throw new BadRequest("This session is cancelled");
+    const uploaded = req.file; // sent as a file upload (big files); older pages send a base64 data URL
     const file = typeof req.body?.file === "string" ? req.body.file : "";
-    if (!file) throw new BadRequest("Choose a PDF or PowerPoint file to upload");
-    const name = String(req.body?.name || "").trim().slice(0, 250) || null;
-    const url = file.startsWith("http") ? file : await validateAndSavePdf(req, file, "session-pdfs");
+    if (!uploaded && !file) throw new BadRequest("Choose a PDF or PowerPoint file to upload");
+    const name = String(req.body?.name || uploaded?.originalname || "").trim().slice(0, 250) || null;
+    const url = uploaded ? await saveUploadedDocument(req, uploaded)
+        : file.startsWith("http") ? file : await validateAndSavePdf(req, file, "session-pdfs");
     if (!url) throw new BadRequest("The file could not be saved");
     await addTeacherFileRow(session.id, teacherId, url, name);
     return SuccessResponse(res, { message: "File uploaded", files: await teacherFilesOf(session.id) }, 200);

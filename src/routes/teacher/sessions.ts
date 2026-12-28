@@ -1,4 +1,6 @@
-import { Router } from "express";
+import { Router, Request, Response, NextFunction } from "express";
+import multer from "multer";
+import { BadRequest } from "../../Errors/BadRequest";
 import {
     getAllTeacherSessions,
     getUpcomingTeacherSessions,
@@ -21,6 +23,16 @@ import { meetingLinkSchema, attendanceSchema } from "../../validation/teacher/po
 import { catchAsync } from "../../utils/catchAsync";
 
 const router = Router();
+
+/** The teacher's PDF / PowerPoint, sent as a normal file upload (not base64): up to TEACHER_FILE_MB. */
+export const TEACHER_FILE_MB = 200;
+const fileUpload = (field: string) => {
+    const one = multer({ storage: multer.memoryStorage(), limits: { fileSize: TEACHER_FILE_MB * 1024 * 1024, files: 1 } }).single(field);
+    return (req: Request, res: Response, next: NextFunction) => one(req, res, (err: any) => {
+        if (!err) return next();
+        next(new BadRequest(err?.code === "LIMIT_FILE_SIZE" ? `The file is too big (${TEACHER_FILE_MB} MB at most)` : err?.message || "Could not read the file"));
+    });
+};
 
 // GET /api/teacher/sessions                            — all sessions for logged-in teacher
 router.get("/", catchAsync(getAllTeacherSessions));
@@ -45,14 +57,14 @@ router.get("/:id", catchAsync(getTeacherSessionById));
 router.get("/:id/students", catchAsync(getSessionStudents));
 
 // POST /api/teacher/sessions/:id/explanation-pdf       — upload teacher explanation PDF (optionally per student)
-router.post("/:id/explanation-pdf", catchAsync(uploadTeacherExplanationPdf));
+router.post("/:id/explanation-pdf", fileUpload("teacher_explanation_pdf"), catchAsync(uploadTeacherExplanationPdf));
 
 // DELETE /api/teacher/sessions/:id/explanation-pdf     — delete teacher explanation PDF
 router.delete("/:id/explanation-pdf", catchAsync(deleteTeacherExplanationPdf));
 
 // the teacher's files: several PDFs / PowerPoints per session (file 1 = the explanation PDF above)
 router.get("/:id/files", catchAsync(listTeacherFiles));
-router.post("/:id/files", catchAsync(addTeacherFile));
+router.post("/:id/files", fileUpload("file"), catchAsync(addTeacherFile));
 router.delete("/:id/files/:fileId", catchAsync(removeTeacherFile));
 // after class: the Google Drive link of the recording
 router.put("/:id/recording", catchAsync(saveRecordingLink));
