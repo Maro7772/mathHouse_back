@@ -233,10 +233,11 @@ const DEDUCTION_JOIN = sql.raw(`d.session_id COLLATE utf8mb4_general_ci = s.id C
 async function liveMoney(): Promise<Map<string, StudentMoney>> {
     const r = await rows(sql`
         SELECT p.studentId, SUM(CASE WHEN p.amount > 0 THEN p.amount ELSE 0 END) AS paid,
-               SUM(CASE WHEN p.amount > 0 THEN pk.number ELSE 0 END) AS bought,
-               SUM(CASE WHEN p.amount > 0 THEN 0 ELSE pk.number END) AS gifted
-        FROM payment p JOIN packages pk ON pk.id = p.packageId
-        WHERE pk.type = 'live' AND p.status = 'completed' AND p.isDeleted = 0 AND p.studentId IS NOT NULL
+               SUM(CASE WHEN p.amount > 0 THEN COALESCE(p.live_sessions, pk.number) ELSE 0 END) AS bought,
+               SUM(CASE WHEN p.amount > 0 THEN 0 ELSE COALESCE(p.live_sessions, pk.number) END) AS gifted
+        FROM payment p LEFT JOIN packages pk ON pk.id = p.packageId
+        -- a live package, or live sessions the admin recorded by hand (no package)
+        WHERE (p.live_sessions IS NOT NULL OR pk.type = 'live') AND p.status = 'completed' AND p.isDeleted = 0 AND p.studentId IS NOT NULL
         GROUP BY p.studentId`);
     return new Map(r.map((x) => {
         const paid = num(x.paid), bought = num(x.bought);
@@ -644,7 +645,7 @@ export const getRatesReport = async (_req: Request, res: Response) => {
 // GET /admin/reports/payments?from&to
 // ─────────────────────────────────────────────────────────────────────────────
 const PURPOSE = sql.raw(`CASE WHEN p.purpose = 'wallet_recharge' THEN 'Wallet top-up'
-    WHEN p.packageId IS NOT NULL THEN 'Package' ELSE 'Content' END`);
+    WHEN p.packageId IS NOT NULL THEN 'Package' WHEN p.live_sessions IS NOT NULL THEN 'Live sessions' ELSE 'Content' END`);
 
 export const getPaymentsReport = async (req: Request, res: Response) => {
     const { from, to, fromTs, toTs } = range(req.query);
@@ -682,7 +683,7 @@ export const getPaymentsReport = async (req: Request, res: Response) => {
 
     const transactions = await rows(sql`
         SELECT p.id, p.createdAt, p.amount, p.status, p.reason, ${PURPOSE} AS purpose,
-               COALESCE(pm.name, '—') AS method, pk.name AS packageName,
+               COALESCE(pm.name, '—') AS method, COALESCE(pk.name, CASE WHEN p.live_sessions IS NOT NULL THEN CONCAT(p.live_sessions, ' live sessions') END) AS packageName,
                p.studentId, CONCAT(st.first_name, ' ', st.last_name) AS studentName
         FROM payment p
         LEFT JOIN paymentMethod pm ON pm.id = p.paymentMethodId

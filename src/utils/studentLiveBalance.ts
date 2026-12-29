@@ -6,7 +6,7 @@
 // matched oldest source first; past those, balance someone set by hand. 'free' charges are Re-Explanations of
 // lessons already attended (nothing taken), 'unpaid' = marked present with an empty balance (nothing taken),
 // and present without any charge row = never charged.
-import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, ne, or, sql } from "drizzle-orm";
 import { db } from "../models/connection";
 import {
     Student, payment, packages, studentFreeSessions, admins, sessionPackageDeductions, sessions, sessionAttendance,
@@ -24,9 +24,13 @@ export async function studentLiveBalance(studentId: string) {
     const [st] = await db.select({ live: Student.livebalance }).from(Student).where(eq(Student.id, studentId));
 
     const [buys, grants, charges, uncharged] = await Promise.all([
-        db.select({ id: payment.id, date: payment.createdAt, amount: payment.amount, name: packages.name, sessions: packages.number, reason: payment.reason })
-            .from(payment).innerJoin(packages, eq(packages.id, payment.packageId))
-            .where(and(eq(payment.studentId, studentId), eq(packages.type, "live"), eq(payment.status, "completed"), eq(payment.isDeleted, false)))
+        // live packages, and live sessions the admin recorded by hand (no package: payment.live_sessions)
+        db.select({ id: payment.id, date: payment.createdAt, amount: payment.amount,
+            name: sql<string>`COALESCE(${packages.name}, CONCAT(${payment.liveSessions}, ' live sessions'))`,
+            sessions: sql<number>`COALESCE(${payment.liveSessions}, ${packages.number})`, reason: payment.reason })
+            .from(payment).leftJoin(packages, eq(packages.id, payment.packageId))
+            .where(and(eq(payment.studentId, studentId), or(isNotNull(payment.liveSessions), eq(packages.type, "live")),
+                eq(payment.status, "completed"), eq(payment.isDeleted, false)))
             .orderBy(asc(payment.createdAt)),
         db.select({ id: studentFreeSessions.id, date: studentFreeSessions.createdAt, sessions: studentFreeSessions.sessions,
             reason: studentFreeSessions.reason, givenBy: admins.name })
