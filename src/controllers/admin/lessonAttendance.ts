@@ -3,6 +3,7 @@
 // Attended / Absent, like a score sheet. Session attendance for the same lessons is shown alongside,
 // with the student's scores: each lesson's H.W quizzes, their exams and their extra homework.
 import { Request, Response } from "express";
+import { attendedLessonMap } from "../../utils/attendedLessons";
 import { randomUUID } from "crypto";
 import { and, asc, eq, inArray, or } from "drizzle-orm";
 import { db } from "../../models/connection";
@@ -135,6 +136,7 @@ async function ownedLessons(studentId: string) {
     const rows = await db
         .select({
             courseId: enrolledItems.courseId,
+            semesterId: enrolledItems.semesterId,
             chapterId: enrolledItems.chapterId,
             lessonId: enrolledItems.lessonId,
             status: enrolledItems.status,
@@ -149,9 +151,18 @@ async function ownedLessons(studentId: string) {
 
     const byLesson = rows.filter(r => r.lessonId);
     const byChapter = rows.filter(r => r.chapterId && !r.lessonId);
-    const byCourse = rows.filter(r => r.courseId && !r.chapterId && !r.lessonId);
+    const bySemester = rows.filter(r => r.semesterId && !r.chapterId && !r.lessonId);
+    const byCourse = rows.filter(r => r.courseId && !r.semesterId && !r.chapterId && !r.lessonId);
+    // lessons the student attended are on the sheet even without an enrollment row
+    const attendedIds = [...(await attendedLessonMap(studentId)).keys()];
+    const semesterChapters = bySemester.length
+        ? await db.select({ id: chapters.id, semesterId: chapters.semesterId }).from(chapters)
+            .where(inArray(chapters.semesterId, [...new Set(bySemester.map(r => r.semesterId!))]))
+        : [];
 
     const conds = [] as any[];
+    if (attendedIds.length) conds.push(inArray(lessons.id, attendedIds));
+    if (semesterChapters.length) conds.push(inArray(lessons.chapterId, semesterChapters.map(c => c.id)));
     if (byLesson.length) conds.push(inArray(lessons.id, byLesson.map(r => r.lessonId!)));
     if (byChapter.length) conds.push(inArray(lessons.chapterId, byChapter.map(r => r.chapterId!)));
     if (byCourse.length) conds.push(inArray(lessons.courseId, byCourse.map(r => r.courseId!)));
@@ -178,6 +189,10 @@ async function ownedLessons(studentId: string) {
         byLesson.filter(r => r.lessonId === l.id).forEach(r => offer(l.id, r));
         byChapter.filter(r => r.chapterId === l.chapterId).forEach(r => offer(l.id, r));
         byCourse.filter(r => r.courseId === l.courseId).forEach(r => offer(l.id, r));
+        const sem = semesterChapters.find(c => c.id === l.chapterId)?.semesterId;
+        if (sem) bySemester.filter(r => r.semesterId === sem).forEach(r => offer(l.id, r));
+        // attended but not bought: the lesson is theirs (its homework is open to them)
+        if (!access.has(l.id)) access.set(l.id, { access: "active", expiresAt: null });
     }
     // enrolled courses / chapters that have no lessons yet: still shown on the sheet, with a note
     const emptyEnrollments: { type: "course" | "chapter"; id: string; name: string; courseName?: string }[] = [];

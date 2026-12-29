@@ -10,14 +10,19 @@ import { and, eq, inArray, sql, desc } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import { BadRequest } from "../../Errors";
 import { isEquivalentGridInAnswer } from "../../utils/checkGridInAnswer";
+import { buildDiagnosticReport } from "./diagnosticReport";
+
+/** A late submit (no auto-submit, slow connection) is still graded when it arrives within this many minutes. */
+const LATE_GRACE_MIN = 10;
 export const startDiagnosticExam = async (studentId: string, examId: string) => {
     const [exam] = await db
-        .select({ duration: diagnosticExam.duration })
+        .select({ duration: diagnosticExam.duration, isActive: diagnosticExam.isActive })
         .from(diagnosticExam)
         .where(eq(diagnosticExam.id, examId));
     if (!exam) {
-        throw new Error("Diagnostic exam not found");
+        throw new NotFound("Diagnostic exam not found");
     }
+    if (!exam.isActive) throw new BadRequest("This diagnostic test isn't open right now");
 
     const [existingAttempt] = await db
         .select()
@@ -68,19 +73,12 @@ export const submitDiagnosticExam = async (studentId: string, attemptId: string,
         throw new Error("This exam attempt has already been submitted");
     }
 
+    // Time is up (the page has no auto-submit): the answers that arrive are still graded — a late submit used to
+    // score 0 with no answers saved, so the report showed nothing. Far too late (past the grace) → nothing counts.
     const now = new Date();
-    if (attempt.endedAt && now > attempt.endedAt) {
-        // Auto-close the attempt with 0 score if time expired
-        await db.update(diagnosticExamAttempt)
-            .set({
-                score: 0,
-                isCompleted: true,
-                endedAt: attempt.endedAt // keep the original end time
-            })
-            .where(eq(diagnosticExamAttempt.id, attempt.id));
-
-        throw new Error("Exam time limit exceeded. Attempt has been automatically closed.");
-    }
+    const plannedEnd = attempt.endedAt ? new Date(attempt.endedAt) : null;
+    const tooLate = !!plannedEnd && now.getTime() > plannedEnd.getTime() + LATE_GRACE_MIN * 60000;
+    if (tooLate) answers = [];
 
     const [exam] = await db
         .select({
@@ -99,12 +97,6 @@ export const submitDiagnosticExam = async (studentId: string, attemptId: string,
         throw new Error("Diagnostic exam not found");
     }
 
-    let gradePerQuestion = 0;
-    if (exam.rawScore) {
-        const calculatedTotalScore = exam.rawScore.score - (exam.rawScore.is_giftingScore ? exam.rawScore.giftingScore : 0);
-        gradePerQuestion = exam.numberOfQuestions > 0 ? calculatedTotalScore / exam.numberOfQuestions : 0;
-    }
-
     let finalScore = 0;
 
     // Fetch all questions for this exam to ensure unanswered ones are marked incorrect
@@ -116,6 +108,15 @@ export const submitDiagnosticExam = async (studentId: string, attemptId: string,
         .from(diagnosticExamQuestions)
         .innerJoin(questions, eq(diagnosticExamQuestions.questionId, questions.id))
         .where(eq(diagnosticExamQuestions.diagnosticExamId, attempt.diagnosticExamId));
+
+    // points per question: the raw score shared by the questions the exam really has (a test with fewer questions
+    // than it was set up for could never reach full marks)
+    let gradePerQuestion = 0;
+    if (exam.rawScore) {
+        const calculatedTotalScore = exam.rawScore.score - (exam.rawScore.is_giftingScore ? exam.rawScore.giftingScore : 0);
+        const count = examQuestions.length || exam.numberOfQuestions;
+        gradePerQuestion = count > 0 ? calculatedTotalScore / count : 0;
+    }
 
     for (const examQuestion of examQuestions) {
         let isCorrect = false;
@@ -142,8 +143,9 @@ export const submitDiagnosticExam = async (studentId: string, attemptId: string,
                 if (selectedOption && selectedOption.isCorrect) {
                     isCorrect = true;
                 }
-            } else if (examQuestion.answerType === "Grid in" && submittedAnswer.textValue) {
-                studentGridInAnswer = submittedAnswer.textValue;
+            } else if (examQuestion.answerType === "Grid in" && String(submittedAnswer.textValue ?? submittedAnswer.answerId ?? "").trim()) {
+                // the exam page sends the typed answer as textValue (older pages put it in answerId)
+                studentGridInAnswer = String(submittedAnswer.textValue ?? submittedAnswer.answerId).trim().slice(0, 100);
                 // Check grid in text value against correct options
                 const correctOptions = await db
                     .select({ answer: questionOptions.answer })
@@ -182,9 +184,12 @@ export const submitDiagnosticExam = async (studentId: string, attemptId: string,
     // 4. Finalize the attempt
     await db.update(diagnosticExamAttempt)
         .set({
-            score: Math.round(finalScore),
+            // the raw score's free ("gift") points are part of the score, as in the SAT (200 of 800 for everyone):
+            // full marks = the raw score
+            score: Math.round(finalScore + (exam.rawScore?.is_giftingScore ? exam.rawScore.giftingScore : 0)),
             isCompleted: true,
-            endedAt: new Date() // Record actual finish time
+            // the real finish time, never past the planned end (time spent can't be more than the test's time)
+            endedAt: plannedEnd && now > plannedEnd ? plannedEnd : now,
         })
         .where(eq(diagnosticExamAttempt.id, attempt.id));
 };
@@ -255,14 +260,20 @@ export const getDiagnosticExams = async (req: Request, res: Response) => {
         isActive: diagnosticExam.isActive,
         courseId: diagnosticExam.courseId,
         calculators: diagnosticExam.calculators,
-    }).from(diagnosticExam).where(inArray(diagnosticExam.courseId, courseIds));
+    }).from(diagnosticExam).where(and(inArray(diagnosticExam.courseId, courseIds), eq(diagnosticExam.isActive, true)));
+
+    // my attempt on each (one per test): the page shows Start / Continue / Report
+    const mine = diagnosticExams.length ? await db.select({
+        id: diagnosticExamAttempt.id, examId: diagnosticExamAttempt.diagnosticExamId, isCompleted: diagnosticExamAttempt.isCompleted, score: diagnosticExamAttempt.score,
+    }).from(diagnosticExamAttempt).where(and(eq(diagnosticExamAttempt.studentId, studentId), inArray(diagnosticExamAttempt.diagnosticExamId, diagnosticExams.map(e => e.id)))) : [];
+    const myAttempt = new Map(mine.map(m => [m.examId, { id: m.id, isCompleted: !!m.isCompleted, score: m.score }]));
 
     // 5. Group diagnostic exams by courseId
     const examsByCourse = new Map<string, typeof diagnosticExams>();
     for (const exam of diagnosticExams) {
         if (exam.courseId) {
             const list = examsByCourse.get(exam.courseId) ?? [];
-            list.push(exam);
+            list.push({ ...exam, myAttempt: myAttempt.get(exam.id) ?? null } as any);
             examsByCourse.set(exam.courseId, list);
         }
     }
@@ -431,8 +442,26 @@ export const getStudentAttempts = async (req: Request, res: Response) => {
     }, 200);
 };
 
+/** The attempt must be the signed-in student's own (the parent site runs as the child). */
+const ownAttempt = async (req: Request, attemptId: string) => {
+    const studentId = req.user?.id;
+    if (!studentId) throw new BadRequest("Not authenticated");
+    const [row] = await db.select({ id: diagnosticExamAttempt.id }).from(diagnosticExamAttempt)
+        .where(and(eq(diagnosticExamAttempt.id, attemptId), eq(diagnosticExamAttempt.studentId, studentId)));
+    if (!row) throw new NotFound("Diagnostic attempt not found");
+};
+
+/** GET /api/user/diagnostic-exams/attempts/:attemptId/report — the full report of my finished test */
+export const getDiagnosticReport = async (req: Request, res: Response) => {
+    const studentId = req.user?.id;
+    if (!studentId) throw new BadRequest("Not authenticated");
+    const data = await buildDiagnosticReport(req.params.attemptId, { studentId });
+    return SuccessResponse(res, { message: "Diagnostic report", data });
+};
+
 export const getDiagnosticAttemptReview = async (req: Request, res: Response) => {
     const { attemptId } = req.params;
+    await ownAttempt(req, attemptId);
 
     const allAnswers = await db
         .select({
@@ -530,6 +559,7 @@ export const getDiagnosticAttemptReview = async (req: Request, res: Response) =>
 
 export const getDiagnosticAttemptRecommendations = async (req: Request, res: Response) => {
     const { attemptId } = req.params;
+    await ownAttempt(req, attemptId);
 
     // Fetch wrong answers for this attempt and group by lessonId to see what to study
     const wrongAnswerLessons = await db

@@ -7,7 +7,8 @@ import { randomUUID } from "crypto";
 import { isEquivalentGridInAnswer } from "../../utils/checkGridInAnswer";
 import { SuccessResponse } from "../../utils/response";
 import { NotFound, UnauthorizedError, BadRequest } from "../../Errors";
-import { checkAccess, resolveAccessIds } from "../../utils/accessControl";
+import { resolveAccessIds } from "../../utils/accessControl";
+import { attendedLessonMap, canDoHomework } from "../../utils/attendedLessons";
 
 // ── Quiz timing ─────────────────────────────────────────────────────────────
 // started_at used to be filled by the database clock (NOW()), while the end time and every
@@ -36,7 +37,7 @@ export const getQuizQuestions = async (req: Request, res: Response) => {
         chapterId: existingQuiz.chapterId || undefined,
         lessonId: existingQuiz.lessonId || undefined,
     });
-    const hasAccess = await checkAccess(req.user.id, accessIds);
+    const hasAccess = await canDoHomework(req.user.id, accessIds);
 
     if (!hasAccess) {
         throw new BadRequest("You do not have access to this quiz. Please purchase the corresponding course, chapter, or lesson.");
@@ -97,7 +98,7 @@ export const getQuizById = async (req: Request, res: Response) => {
         chapterId: existingQuiz.chapterId || undefined,
         lessonId: existingQuiz.lessonId || undefined,
     });
-    const hasAccess = await checkAccess(studentId, accessIds);
+    const hasAccess = await canDoHomework(studentId, accessIds);
 
     if (!hasAccess) {
         throw new BadRequest("You do not have access to this quiz. Please purchase the corresponding course, chapter, or lesson.");
@@ -157,7 +158,7 @@ export const startQuiz = async (req: Request, res: Response) => {
         chapterId: existingQuiz.chapterId || undefined,
         lessonId: existingQuiz.lessonId || undefined,
     });
-    const hasAccess = await checkAccess(studentId, accessIds);
+    const hasAccess = await canDoHomework(studentId, accessIds);
 
     if (!hasAccess) {
         throw new BadRequest("You do not have access to this quiz.");
@@ -397,7 +398,7 @@ export const getQuizzesByLessonId = async (req: Request, res: Response) => {
     }
 
     // 2. Check access
-    const hasAccess = await checkAccess(studentId, {
+    const hasAccess = await canDoHomework(studentId, {
         lessonId: lessonId,
         chapterId: lessonData.chapterId,
         courseId: lessonData.courseId
@@ -481,7 +482,7 @@ export const getRemainingHomework = async (req: Request, res: Response) => {
             throw new NotFound("Lesson not found");
         }
 
-        const hasAccess = await checkAccess(studentId, {
+        const hasAccess = await canDoHomework(studentId, {
             lessonId,
             chapterId: lessonData.chapterId,
             courseId: lessonData.courseId,
@@ -514,18 +515,8 @@ export const getRemainingHomework = async (req: Request, res: Response) => {
                 )
             );
 
-        if (activeEnrollments.length === 0) {
-            return SuccessResponse(res, {
-                message: "No remaining homework found",
-                summary: {
-                    total: 0,
-                    solved: 0,
-                    remaining: 0,
-                },
-                count: 0,
-                quizzes: [],
-            }, 200);
-        }
+        // lessons the student attended are theirs too (even when the enrollment row is missing or ran out)
+        const attendedIds = [...(await attendedLessonMap(studentId)).keys()];
 
         const enrolledLessonIds = activeEnrollments.map(e => e.lessonId).filter((id): id is string => !!id);
         const enrolledChapterIds = activeEnrollments.map(e => e.chapterId).filter((id): id is string => !!id);
@@ -533,6 +524,9 @@ export const getRemainingHomework = async (req: Request, res: Response) => {
         const enrolledCourseIds = activeEnrollments.map(e => e.courseId).filter((id): id is string => !!id);
 
         const orConditions = [];
+        if (attendedIds.length > 0) {
+            orConditions.push(inArray(lessons.id, attendedIds));
+        }
         if (enrolledLessonIds.length > 0) {
             orConditions.push(inArray(lessons.id, enrolledLessonIds));
         }
@@ -592,6 +586,7 @@ export const getRemainingHomework = async (req: Request, res: Response) => {
     }
 
     const accessibleLessonIds = accessibleLessons.map(l => l.id);
+    const attendedMap = await attendedLessonMap(studentId, { lessonIds: accessibleLessonIds });
 
     // 3. Every active quiz of these lessons — solved ones too, so the page can show To do / Done per lesson
     const homeworkQuizzes = await db
@@ -709,7 +704,7 @@ export const getRemainingHomework = async (req: Request, res: Response) => {
             .map(({ lesson, chapter, course, ...q }) => q);
         c.total += lessonQuizzes.length;
         c.done += lessonQuizzes.filter(q => q.status === "done").length;
-        ch.lessons.push({ id: l.id, name: l.name, order: l.order, quizzes: lessonQuizzes });
+        ch.lessons.push({ id: l.id, name: l.name, order: l.order, attended: attendedMap.has(l.id), attendedAt: attendedMap.get(l.id) ?? null, quizzes: lessonQuizzes });
     }
 
     return SuccessResponse(res, {

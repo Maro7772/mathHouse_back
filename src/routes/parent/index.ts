@@ -57,7 +57,7 @@ child.use("/extra-homework", only("GET /"), extraHomeworkRouter);
 child.use("/quizzes", only("GET /remaining-homework", "GET /attempts/:attemptId/result"), quizzesRouter);
 child.use("/reports", only("GET /quizzes", "GET /exams", "GET /diagnostic-exam"), reportsRouter);
 child.use("/exams", only("GET /attempts"), examsRouter);
-child.use("/diagnostic-exams", only("GET /attempts", "GET /attempts/:attemptId/review", "GET /attempts/:attemptId/recommendations"), diagnosticExamRouter);
+child.use("/diagnostic-exams", only("GET /attempts", "GET /attempts/:attemptId/review", "GET /attempts/:attemptId/recommendations", "GET /attempts/:attemptId/report"), diagnosticExamRouter);
 child.use("/availability-plans", only("GET /"), availabilityPlanRouter);
 child.use("/enrollment", only("GET /my-purchases"), enrollmentRouter);
 child.use("/packages", only("GET /"), packagesRouter);

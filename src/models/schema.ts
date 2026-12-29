@@ -5,6 +5,7 @@ export * from "./schema/admin/Student";
 export * from "./schema/admin/StudentRisk";
 export * from "./schema/admin/AdminNotification";
 export * from "./schema/admin/TeacherStudentRating";
+export * from "./schema/admin/StudentNotesLog";
 export * from "./schema/admin/parent";
 export * from "./schema/admin/teacher";
 export * from "./schema/admin/category";

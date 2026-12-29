@@ -29,6 +29,7 @@ import {
 } from "../../models/schema";
 import { eq, and, inArray, or, desc, sql } from "drizzle-orm";
 import { SuccessResponse } from "../../utils/response";
+import { attendedLessonMap } from "../../utils/attendedLessons";
 import { NotFound, UnauthorizedError } from "../../Errors";
 
 const getStudentId = (req: Request): string => {
@@ -87,7 +88,9 @@ export const getStudentQuizReports = async (req: Request, res: Response) => {
         eq(courses.categoryId, studentCategory)
     ];
 
-    const myLessonIds = await ownedLessonIds(studentId);
+    // every lesson the student attended belongs on the sheet, owned or not (and even without a quiz)
+    const attendedAll = await attendedLessonMap(studentId, { courseId: courseId || undefined });
+    const myLessonIds = [...new Set([...(await ownedLessonIds(studentId)), ...(await attendedLessonMap(studentId)).keys()])];
     if (myLessonIds.length > 0) {
         whereConditions.push(inArray(quizzes.lessonId, myLessonIds));
     }
@@ -137,29 +140,8 @@ export const getStudentQuizReports = async (req: Request, res: Response) => {
     }
     const lessonsMap = new Map<string, any>(lessonsList.map(l => [l.id, l]));
 
-    // 5. Fetch session attendance matching student and present for those lessons
-    let attendedLessonIds = new Set<string>();
-    if (lessonIds.length > 0) {
-        const studentLessonAttendance = await db
-            .select({
-                lessonId: sessionLessons.lessonId
-            })
-            .from(sessionLessons)
-            .innerJoin(sessionAttendance, eq(sessionLessons.sessionId, sessionAttendance.sessionId))
-            .where(
-                and(
-                    eq(sessionAttendance.studentId, studentId),
-                    eq(sessionAttendance.status, "present"),
-                    inArray(sessionLessons.lessonId, lessonIds)
-                )
-            );
-        attendedLessonIds = new Set(studentLessonAttendance.map(a => a.lessonId));
-        const sheet = await db
-            .select({ lessonId: lessonSheet.lessonId })
-            .from(lessonSheet)
-            .where(and(eq(lessonSheet.studentId, studentId), eq(lessonSheet.status, "present"), inArray(lessonSheet.lessonId, lessonIds)));
-        sheet.forEach(r => attendedLessonIds.add(r.lessonId));
-    }
+    // 5. Lessons the student attended (session present, not cancelled, or the admin's lesson sheet)
+    const attendedLessonIds = new Set<string>(attendedAll.keys());
 
     // 6. Gather completed attempt IDs to fetch mistakes
     const completedAttemptIds = studentAttempts
@@ -350,9 +332,16 @@ export const getStudentQuizReports = async (req: Request, res: Response) => {
         .where(eq(enrolledItems.studentId, studentId))
         .groupBy(courses.id);
 
+    // attended lessons, with their names: the sheet shows a row for each one, even a lesson with no quiz
+    const attendedRows = attendedAll.size
+        ? await db.select({ id: lessons.id, name: lessons.name, description: lessons.description, courseId: lessons.courseId })
+            .from(lessons).where(inArray(lessons.id, [...attendedAll.keys()]))
+        : [];
+
     return SuccessResponse(res, {
         message: "Quiz reports retrieved successfully",
         data: reportData,
+        attendedLessons: attendedRows.map(l => ({ ...l, attendedAt: attendedAll.get(l.id) ?? null })),
         courses: studentCourses,
         mistakesUnlocked, // false → show "buy mistakes" instead of the solutions
     });

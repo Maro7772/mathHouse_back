@@ -37,6 +37,7 @@ import sessionRatingRouter from "./SessionRating"
 import extraHomeworkRouter from "./ExtraHomework"
 import availabilityPlanRouter from "./availabilityPlan"
 import notesRouter from "./notes"
+import studentNotesRouter from "./studentNotes"
 import availabilitySlotRouter from "./availabilitySlot"
 import teacherRequestsRouter from "./teacherRequests"
 import plannerRouter from "./planner"
@@ -63,6 +64,8 @@ router.use("/rating-questions", sessionRatingQuestionsRouter)
 router.use("/extra-homework", extraHomeworkRouter)
 router.use("/availability-plans", availabilityPlanRouter)
 router.use("/notes", notesRouter)
+// notes from teachers and admins (append-only) + the student's timeline
+router.use("/student-notes", studentNotesRouter)
 router.use("/availability-slots", availabilitySlotRouter)
 router.use("/package", packageRouter)
 router.use("/student", studentRouter)
